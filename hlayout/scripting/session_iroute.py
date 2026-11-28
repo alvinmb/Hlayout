@@ -16,13 +16,13 @@ class IRouteMixin:
 
     def iroute_plan(self, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
                     cell_name: Optional[str] = None, on_line=None, cancel=None,
-                    collide: str = "shove", width: Optional[float] = None, avoid=None,
+                    collide: str = "nudge", width: Optional[float] = None, avoid=None,
                     waypoints=None) -> dict:
         """Route one SLI without drawing it: the SLI nearest the point ``at``,
         the one with ends ``sli`` = (x0, y0, x1, y1), or the shortest of
-        ``net``. ``mode``: auto | 2layer | xover | jumper. ``collide``: shove
-        (push other nets' interactive routes aside when walking round fails)
-        or walk. ``width`` (DBU) the track width; ``avoid`` earlier plans'
+        ``net``. ``mode``: auto | 2layer | xover | jumper. ``collide``: nudge
+        (push other nets' interactive routes aside when walking round fails,
+        then move unlocked parts), shove (routes only) or walk. ``width`` (DBU) the track width; ``avoid`` earlier plans'
         previews to keep off (an alternative route); ``waypoints`` [(x, y)]
         to pass through in order. Returns the plan ("pushed": the nets it
         moves):
@@ -40,7 +40,7 @@ class IRouteMixin:
 
     def iroute(self, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
                cell_name: Optional[str] = None, on_line=None, cancel=None,
-               collide: str = "shove") -> dict:
+               collide: str = "nudge") -> dict:
         """iroute_plan() and, when it routed, iroute_commit(): the plan plus
         "drawn" (None when nothing was drawn)."""
         return _ir.route(self, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,

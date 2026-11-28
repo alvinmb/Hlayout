@@ -297,3 +297,59 @@ def test_a_tight_mitred_corner_is_split_into_round_legs():
     assert [s.points for s in paths if s.points[0] == (0, 0) or s.points[0] == (1000, 0)] == \
         [[(0, 0), (1000, 0)], [(1000, 0), (1000, 1000)]]
     assert far in c.shapes                             # room to spare: untouched
+
+
+def test_the_sandbox_puts_moved_parts_and_their_bonds_back(opamp):
+    from hlayout.scripting import nudge as NG
+    name = opamp.current_cell_name
+    cell = opamp.library.get_cell(name)
+    ref = next(r for r in cell.srefs if r.label and r.label.startswith("Q"))
+    before = _state(opamp)
+    with IR._sandbox(opamp, name):
+        NG.apply(opamp, name, {ref.label: (200.0, 0.0)})
+        assert _state(opamp) != before
+    assert _state(opamp) == before
+    assert any(r is ref for r in cell.srefs)              # the same objects, restored
+
+
+def test_nudge_moves_parts_only_when_routes_cant_give_way(opamp):
+    # walk the board; then, where walking fails, planning with nudge leaves
+    # the design exactly as it was, and any part it moves is unlocked
+    failed = []
+    for _ in range(150):
+        sl = [x for x in opamp.iroute_slis() if (x["net"], x["a"], x["b"]) not in failed]
+        if not sl:
+            break
+        x = sl[0]
+        p = opamp.iroute_plan(sli=(*x["a"], *x["b"]), collide="walk")
+        if p["ok"]:
+            opamp.iroute_commit(p)
+        elif not p.get("joined") and not p.get("header"):
+            failed.append((x["net"], x["a"], x["b"]))
+        else:
+            failed.append((x["net"], x["a"], x["b"]))
+    locked = set(opamp.locked_parts())
+    for net, a, b in failed[:6]:
+        before = _state(opamp)
+        p = opamp.iroute_plan(sli=(*a, *b), collide="nudge")
+        assert _state(opamp) == before
+        if p["ok"] and p.get("moved"):
+            assert not set(p["moved"]) & locked
+            d = opamp.iroute_commit(p)
+            assert set(d["moved"]) == set(p["moved"])
+            assert opamp.find_shorts() == []
+            opamp.undo()
+            assert _state(opamp) == before
+            return
+    pytest.skip("no pick here needed a part moved")
+
+
+def test_a_jumper_land_keeps_the_spacing_at_its_corners():
+    from hlayout.scripting import shape_router as SR
+    sp = SR.ShapeSpace(boundary=None, min_space=300.0)
+    sp.add("COND1", "A", (1000.0, 1000.0, 2000.0, 2000.0))
+    # a 400 um land centred diagonally off the copper's corner: the round
+    # test passes (centre 509 um > 200 + 300), the square's corner is 226 um away
+    x = y = 2000.0 + 360.0
+    assert SR._point_clear(sp, x, y, 200.0 + 300.0, "B", sp.layer_blockers("COND1"))
+    assert not SR._land_clear(sp, x, y, 200.0, "B", sp.layer_blockers("COND1"))

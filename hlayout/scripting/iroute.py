@@ -39,6 +39,14 @@ steps, and commit() replays them as one undo step. Only interactive
 routes are pushed: pads, parts, dies, resistors, Autoroute's and
 hand-drawn copper stay where they are.
 
+``nudge`` (the default) goes one step further when shoving fails too:
+unlocked parts are moved a little (Autoroute's nudge planner, nudge.plan:
+at most the Nudge tab's max move, never opening a channel between two
+connected parts, copper spacing kept to other parts). A part only moves if
+every track on it is an interactive route (those are taken out and routed
+again after the move); a die takes its bonds and fingers with it. The
+moved part must also keep the spacing to every other net's fixed copper.
+
 What commit() draws is LOCKED: its shape signatures go in tech_params
 under LOCK_KEY (per cell), and Autoroute (apply_routed / export_design)
 and Unroute leave locked shapes alone. release() unlocks them. Each
@@ -61,11 +69,14 @@ _ALIASES = {"2L": "2layer", "TWO": "2layer", "2LAYER": "2layer", "XOVER": "xover
 LOCK_KEY = "iroute_locked"
 #: tech_params: {cell: {route id: {"net", "a", "b", "mode", "sigs"}}} -- committed routes
 ROUTES_KEY = "iroute_routes"
-COLLIDE = ("shove", "walk")
+COLLIDE = ("nudge", "shove", "walk")
 #: push and shove limits (spec): chain depth, routes moved per pick, seconds per pick
 SHOVE_DEPTH = 8
 SHOVE_MAX_ITEMS = 50
 SHOVE_SECONDS = 5.0
+#: a pick's whole budget, seconds: shove gets up to SHOVE_SECONDS of it,
+#: part moves (nudge) what is left
+PICK_SECONDS = 10.0
 #: node expansions per search in a jumper attempt (shape router; its own default 40000)
 JUMPER_EXPAND_CAP = 6000
 #: seconds a jumper attempt keeps trying landing pairs before it gives up
@@ -191,9 +202,15 @@ def _sandbox(session, name):
     """Try edits on the live design and put it back afterwards: the cell's
     shapes and the technology params are restored, no undo step is made
     and no change is announced."""
+    import copy
     lib = session.library
     cell = lib.get_cell(name)
-    shapes = list(cell.shapes)
+    # a full copy: moving a part (nudge) changes its instance and the bond
+    # and finger shapes that go with it in place, not just the lists
+    keep = copy.deepcopy({"shapes": cell.shapes, "srefs": cell.srefs,
+                          "arefs": getattr(cell, "arefs", [])})
+    shapes, srefs, arefs = list(cell.shapes), list(cell.srefs), list(getattr(cell, "arefs", []))
+    cells = set(lib.cells)
     params = dict(lib.tech_params)
     prev = session._suspend_checkpoint
     cbs = list(getattr(session, "_on_change", []))
@@ -202,7 +219,17 @@ def _sandbox(session, name):
     try:
         yield
     finally:
+        # put the original objects back (whatever holds them -- the canvas's
+        # selection -- still sees the design), each restored to its old state
+        for objs, saved in ((shapes, keep["shapes"]), (srefs, keep["srefs"]), (arefs, keep["arefs"])):
+            for o, c in zip(objs, saved):
+                o.__dict__.update(copy.deepcopy(c.__dict__)) if hasattr(o, "__dict__") else None
         cell.shapes[:] = shapes
+        cell.srefs[:] = srefs
+        if hasattr(cell, "arefs"):
+            cell.arefs[:] = arefs
+        for extra in set(lib.cells) - cells:
+            lib.cells.pop(extra, None)
         lib.tech_params.clear()
         lib.tech_params.update(params)
         session._suspend_checkpoint = prev
@@ -364,12 +391,13 @@ def cost(summary, costs=None) -> float:
 
 def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
          cell_name: Optional[str] = None, on_line=None, cancel=None,
-         time_budget: float = 20.0, collide: str = "shove", width: Optional[float] = None,
+         time_budget: float = 20.0, collide: str = "nudge", width: Optional[float] = None,
          avoid=None, waypoints=None) -> dict:
     """Route one SLI without changing the design. Pick it by a point
     ``at`` (the SLI nearest), by its ends ``sli`` = (x0, y0, x1, y1), or
-    the shortest of ``net``. ``collide``: shove (default: push other
-    nets' interactive routes aside when walking round fails) or walk.
+    the shortest of ``net``. ``collide``: nudge (default: push other nets'
+    interactive routes aside when walking round fails, and move unlocked
+    parts when that fails too), shove (routes only) or walk.
     Returns {"ok", "net", "a", "b", "mode", "engine", "preview",
     "summary", "cost", "reason", "time_s", "pushed"} plus what commit()
     needs (the router's result and mapping, or the shove's steps).
@@ -394,15 +422,25 @@ def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "aut
     p = _route_sli(session, name, s, mode, on_line, cancel, time_budget, width=width,
                    avoid=avoid)
     p["pushed"] = []
-    if not p["ok"] and collide == "shove" and not p.get("joined") and not p.get("header"):
+    p["moved"] = {}
+    if not p["ok"] and collide in ("shove", "nudge") and not p.get("joined") \
+            and not p.get("header"):
         state = {"moved": 0, "deadline": t0 + SHOVE_SECONDS}
         sh = _shove(session, name, s, mode, 0, state, on_line, cancel, time_budget)
         if sh is not None:
             p = sh["first"]
-            p.update(steps=sh["steps"], pushed=sh["pushed"], reason=None,
+            p.update(steps=sh["steps"], pushed=sh["pushed"], reason=None, moved={},
                      preview=list(p["preview"]) + sh["pushed_preview"])
             p["summary"] = _summary(sh["first"]["preview"])
             p["collide"] = "shove"
+        elif collide == "nudge":
+            nd = _nudge(session, name, s, mode, t0 + PICK_SECONDS,
+                        on_line, cancel, time_budget)
+            if nd.get("plan") is not None:
+                p = nd["plan"]
+                p["collide"] = "nudge"
+            elif nd.get("why"):
+                p["reason"] = f"{p['reason']}; moving parts: {nd['why']}"
     p["time_s"] = round(time.time() - t0, 3)
     return p
 
@@ -625,8 +663,8 @@ def _footprints(session, name, preview=None, sigs=None):
     diel = dielectric_layer_number(session.library)
     c1, c2 = [], []
     for q in preview or []:
-        if q["kind"] == "jumper":
-            continue                              # a bond in the air
+        if q["kind"] in ("jumper", "move"):
+            continue                              # a bond in the air / a part move
         if q["kind"] in ("via", "land"):
             x, y = q["at"]
             h = max(1, q["width"]) / 2.0
@@ -737,6 +775,143 @@ def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget):
     return {"first": p1, "steps": steps, "pushed": pushed, "pushed_preview": pushed_preview}
 
 
+# --- moving parts (nudge) ---------------------------------------------------------
+
+def _pick_tids(design, mapping, s):
+    """The pick's two terminal ids (one in each copper group it joins)."""
+    from . import shape_router as SR
+    ox, oy = mapping["origin"]
+    d = dict(design)
+    d["routing"] = dict(design["routing"])
+    d["routing"]["only"] = {"net": s["net"], "a": [s["a"][0] - ox, s["a"][1] - oy],
+                            "b": [s["b"][0] - ox, s["b"][1] - oy]}
+    P = SR.ShapeProblem(d)
+    gs = P.groups.get(s["net"]) or []
+    if len(gs) != 2:
+        return None, None
+
+    def best(g, pt):
+        x, y = pt[0] - ox, pt[1] - oy
+        return min(g, key=lambda t: SR._rect_dist(t.rect, x, y)).tid
+    return best(gs[0], s["a"]), best(gs[1], s["b"])
+
+
+def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget) -> dict:
+    """Move unlocked parts to let SLI ``s`` through (see the module doc):
+    {"plan": a plan with "steps" and "moved"} or {"why": text}."""
+    from shapely.geometry import box
+    from . import hybridroute as H
+    from . import nudge as NG
+    from ..core.maskops import shape_to_shapely
+    from ..core.shapes import Path
+    lib = session.library
+    cell = lib.get_cell(name)
+    S = H.load_settings(lib)
+    max_move = float(S.get("nudge_max", 500.0) or 500.0)
+    design, mapping = H.export_design(session, name, layers=2, ripup_passes=0,
+                                      exclude_nets=[], keep_existing=True)
+    ox, oy = mapping["origin"]
+    ta, tb = _pick_tids(design, mapping, s)
+    if ta is None:
+        return {"why": "the SLI's ends are not two groups of the net"}
+    feats = NG.features(design)
+    la, lb = session._route_layers()
+    routes = live_routes(session, name)
+    route_of = {sig: rid for rid, r in routes.items() for sig in r["sigs"]}
+    # what copper sits on each part: interactive routes can follow it,
+    # anything else pins the part where it is
+    tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer in (la, lb)
+              and not getattr(sh, "pin", "")]
+    tgeo = [(sh, shape_to_shapely(sh)) for sh in tracks]
+    on_part, pinned = {}, set()
+    for f in feats:
+        if f["owner"] is None or f["kind"] != "pad":
+            continue
+        r = f["rect"]
+        g = box(r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
+        for sh, tg in tgeo:
+            if tg is not None and tg.intersects(g):
+                rid = route_of.get(_sig(sh))
+                if rid is None:
+                    pinned.add(f["owner"])
+                else:
+                    on_part.setdefault(f["owner"], set()).add(rid)
+    locked = set(session.locked_parts(name)) | pinned
+    traces = [(t["net"], float(t["widthUm"]), [(q["x"], q["y"]) for q in t["points"]])
+              for t in design["routing"].get("fixedTraces") or []]
+    pl = NG.plan(design, [{"net": s["net"], "from": ta, "to": tb}], locked=locked,
+                 max_move=max_move, traces=traces)
+    moves = {r: (float(dx), float(dy)) for r, (dx, dy) in pl["moves"].items()}
+    if not moves:
+        why = "; ".join(pl["why"][-2:]) or "no unlocked part in the way can move"
+        if pinned:
+            why += f" (pinned by non-interactive tracks: {', '.join(sorted(pinned))})"
+        return {"why": why}
+    if time.time() > deadline - 1.0:
+        return {"why": "out of time"}
+    clr = float(session._rules_with_drc(session.freerouting_rules()).get("clearance", 150))
+    take_out = sorted({rid for ref in moves for rid in on_part.get(ref, ())})
+    steps = [("remove", rid) for rid in take_out] + [("move", {r: list(v) for r, v in moves.items()})]
+    with _sandbox(session, name):
+        _replay(session, name, steps)
+        # a moved part keeps the spacing to every other net's fixed copper
+        by = {r.label: r for r in cell.srefs if r.label}
+        for ref in moves:
+            ref_ = by.get(ref)
+            bb = H._world_bbox(lib, ref_, (la,)) if ref_ is not None else None
+            if bb is None:
+                continue
+            pg = box(*bb)
+            for sh in cell.shapes:
+                if isinstance(sh, Path) and sh.layer == la and not getattr(sh, "pin", ""):
+                    g = shape_to_shapely(sh)
+                    if g is not None and g.distance(pg) < clr - 0.5 and not g.intersects(pg):
+                        return {"why": f"moving {ref} would bring it within {clr:.0f} um of a track"}
+        if time.time() > deadline:
+            return {"why": "out of time"}
+        p1 = _route_sli(session, name, s, mode, on_line, cancel, time_budget)
+        if not p1["ok"]:
+            return {"why": "the moves (" + ", ".join(
+                f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm" for r, (dx, dy) in moves.items())
+                + ") don't open a way"}
+        _apply(session, p1)
+        steps.append(("apply", _slim(p1)))
+        pushed, pushed_preview = [], []
+        for rid in take_out:
+            r = routes[rid]
+            if time.time() > deadline:
+                return {"why": "out of time re-routing the moved parts' routes"}
+            try:
+                t = pick_sli(session, name, sli=(*r["a"], *r["b"]), net=r["net"])
+            except LayoutError:
+                continue
+            if t["net"] != r["net"]:
+                continue
+            q = _route_sli(session, name, t, "auto", on_line, cancel, time_budget)
+            if not q["ok"]:
+                return {"why": f"after the move {r['net']} could not be routed again"}
+            _apply(session, q)
+            steps.append(("apply", _slim(q)))
+            pushed.append(r["net"])
+            pushed_preview += [dict(x, pushed=True) for x in q["preview"]]
+        if session.find_shorts(name):
+            return {"why": "the moves would short"}
+    moved_preview = []
+    by = {r.label: r for r in cell.srefs if r.label}
+    for ref, (dx, dy) in moves.items():
+        ref_ = by.get(ref)
+        bb = H._world_bbox(lib, ref_) if ref_ is not None else None
+        if bb:
+            moved_preview.append({"kind": "move", "ref": ref, "layer": la, "width": 0,
+                                  "box": [bb[0] + dx, bb[1] + dy, bb[2] + dx, bb[3] + dy],
+                                  "from": list(bb), "dx": dx, "dy": dy})
+    p1 = dict(p1)
+    p1.update(steps=steps, pushed=pushed, moved=moves, reason=None,
+              preview=list(p1["preview"]) + pushed_preview + moved_preview)
+    p1["summary"] = _summary(p1["preview"])
+    return {"plan": p1}
+
+
 # --- commit -----------------------------------------------------------------------
 
 def _apply(session, p) -> set:
@@ -767,10 +942,13 @@ def _apply(session, p) -> set:
 
 
 def _replay(session, name, steps) -> dict:
-    out = {"removed": 0, "drawn": 0}
+    out = {"removed": 0, "drawn": 0, "moved": []}
     for kind, arg in steps:
         if kind == "remove":
             out["removed"] += _remove_route(session, name, arg)
+        elif kind == "move":
+            from . import nudge as NG
+            out["moved"] += NG.apply(session, name, {r: tuple(v) for r, v in arg.items()})["moved"]
         else:
             out["drawn"] += len(_apply(session, arg))
     return out
@@ -785,9 +963,9 @@ def commit(session, p: dict) -> dict:
     with session._batch():
         if p.get("steps"):
             r = _replay(session, name, p["steps"])
-            st = {"locked": r["drawn"], "removed": r["removed"]}
+            st = {"locked": r["drawn"], "removed": r["removed"], "moved": r["moved"]}
         else:
-            st = {"locked": len(_apply(session, p)), "removed": 0}
+            st = {"locked": len(_apply(session, p)), "removed": 0, "moved": []}
     session._notify()
     st["net"] = p["net"]
     st["pushed"] = list(p.get("pushed") or [])
@@ -795,7 +973,7 @@ def commit(session, p: dict) -> dict:
 
 
 def route(session, at=None, sli=None, net=None, mode="auto", cell_name=None,
-          on_line=None, cancel=None, collide="shove") -> dict:
+          on_line=None, cancel=None, collide="nudge") -> dict:
     """plan() then commit() when it routed: the result of plan() plus
     "drawn" (commit's counts) or "drawn": None."""
     p = plan(session, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,

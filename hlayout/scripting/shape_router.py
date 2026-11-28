@@ -894,6 +894,29 @@ def _scope(space, layer, start_rects, target_rects, pad):
     return out
 
 
+def _land_clear(space, x, y, half, net, blockers) -> bool:
+    """True when a SQUARE land of half-side ``half`` centred on (x, y)
+    keeps >= the spacing from every foreign blocker -- measured square to
+    rectangle, so the land's corners count (a round test lets them in
+    about 0.41 x half too close)."""
+    clearance = half + space.min_space
+    if not _point_clear(space, x, y, clearance, net, blockers):
+        return False                          # the round test is necessary too
+    lx0, ly0, lx1, ly1 = x - half, y - half, x + half, y + half
+    reach = half * math.sqrt(2.0) + space.min_space
+    net = net or ""
+    near = blockers.near(x - reach, y - reach, x + reach, y + reach) \
+        if isinstance(blockers, _Scoped) else blockers
+    for n, r in near:
+        if n == net:
+            continue
+        dx = max(0.0, r[0] - lx1, lx0 - r[2])
+        dy = max(0.0, r[1] - ly1, ly0 - r[3])
+        if math.hypot(dx, dy) < space.min_space - EPS:
+            return False
+    return True
+
+
 def _point_clear(space, x, y, clearance, net, blockers) -> bool:
     """True when point (x,y) keeps >= clearance from every foreign blocker."""
     if not space.in_bounds((x, y), max(0.0, clearance - space.min_space)):
@@ -1154,8 +1177,8 @@ def _try_jumper_pair(P, layer, net, margin, starts, grp, blockers, a0, b0):
     landclr = P.land / 2.0 + P.min_space
     step = max(50.0, P.min_line / 2.0)
     n = int(dd // step)
-    state = [_point_clear(P.space, a0[0] + ux * step * i, a0[1] + uy * step * i,
-                          landclr, net, blockers) for i in range(n + 1)]
+    state = [_land_clear(P.space, a0[0] + ux * step * i, a0[1] + uy * step * i,
+                         P.land / 2.0, net, blockers) for i in range(n + 1)]
     try:
         ib = next(i for i, c in enumerate(state) if not c)      # wall enters
     except StopIteration:
@@ -1260,7 +1283,7 @@ def _jumper_search(P, layer, net, margin, starts, grp, blockers, tries: int = 24
         return min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in pts)
 
     def clear(x, y):
-        return _point_clear(P.space, x, y, landclr, net, blockers)
+        return _land_clear(P.space, x, y, P.land / 2.0, net, blockers)
 
     def out_to_clear(x, y, ux, uy, start, limit):
         t = start

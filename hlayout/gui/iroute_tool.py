@@ -7,12 +7,14 @@
 Hover an SLI -- the nearest one lights up; click it -- it is routed in a
 worker thread and shown as a preview (tracks in their layer's colour,
 crossovers with their dielectric strip outlined, jumpers as a bond line,
-routes it pushes aside drawn dashed); Enter or a click accepts (one undo
+routes it pushes aside drawn dashed, parts it moves outlined in violet
+where they were and where they go); Enter or a click accepts (one undo
 step, locked), Esc rejects. While it waits: Tab / Shift+Tab steps
 through alternative routes (each keeps off the ones before), Shift+click
 on the board adds a waypoint the route must pass through (Backspace takes
 the last one off), W sets the track width, M cycles the layer mode
-(auto / 2layer / xover / jumper), S the collision mode (shove / walk),
+(auto / 2layer / xover / jumper), S the collision mode (nudge: shove,
+then move parts / shove: routes only / walk),
 F2 hands the connection to Route mode to finish by hand, A turns
 auto-advance on and off (after an accept the next SLI of the same net is
 lit up). With no SLI picked, Shift+click on an SLI routes its whole net
@@ -29,12 +31,13 @@ from ..core.errors import LayoutError
 from ..core.units import dbu_to_mm
 
 MODES = ("auto", "2layer", "xover", "jumper")
-COLLIDE = ("shove", "walk")
+COLLIDE = ("nudge", "shove", "walk")
 HOVER_PX = 8
 COND1_COLOR = "#ffb300"
 COND2_COLOR = "#00e5ff"
 JUMPER_COLOR = "#ff4081"
 HOVER_COLOR = "#ffffff"
+MOVE_COLOR = "#b388ff"
 
 
 def _pt_seg(px, py, ax, ay, bx, by):
@@ -50,7 +53,7 @@ class IRouteTool:
     def __init__(self, app):
         self.app = app
         self.mode = "auto"
-        self.collide = "shove"
+        self.collide = "nudge"
         self.auto_advance = True
         self._bound = False
         self._slis = None
@@ -239,6 +242,9 @@ class IRouteTool:
     def _plan_text(self, p):
         sm = p["summary"]
         push = (f"; pushes {', '.join(dict.fromkeys(p['pushed']))}" if p.get("pushed") else "")
+        if p.get("moved"):
+            push += "; moves " + ", ".join(f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm"
+                                           for r, (dx, dy) in p["moved"].items())
         wps = f", through {len(self.waypoints)} waypoint(s)" if self.waypoints else ""
         alt = f" [route {self.alt_i + 1} of {len(self.alts)}]" if len(self.alts) > 1 else ""
         return (f"{p['net']}{alt} ({p['mode']}, {p['time_s']:.2f} s): {sm['length_um'] / 1000:.2f} mm, "
@@ -274,6 +280,8 @@ class IRouteTool:
         self.hover = nxt
         self.draw()
         push = f", pushed {len(d.get('pushed') or [])} route(s)" if d.get("pushed") else ""
+        if d.get("moved"):
+            push += f", moved {', '.join(d['moved'])}"
         self._say(f"{net} routed and locked ({d['locked']} shape(s){push}) -- Ctrl+Z undoes"
                   + (f"; next SLI of {net} lit -- click it" if nxt else ""))
 
@@ -420,6 +428,14 @@ class IRouteTool:
         la, lb = self.session._route_layers()
         for q in p["preview"]:
             dash = (5, 3) if q.get("pushed") else None
+            if q["kind"] == "move":
+                x0, y0 = c.to_px(q["from"][0], q["from"][1])
+                x1, y1 = c.to_px(q["from"][2], q["from"][3])
+                c.create_rectangle(x0, y0, x1, y1, outline=MOVE_COLOR, dash=(2, 3), tags="iroute")
+                x0, y0 = c.to_px(q["box"][0], q["box"][1])
+                x1, y1 = c.to_px(q["box"][2], q["box"][3])
+                c.create_rectangle(x0, y0, x1, y1, outline=MOVE_COLOR, width=2, tags="iroute")
+                continue
             if q["kind"] in ("via", "land"):
                 x, y = c.to_px(*q["at"])
                 h = max(3.0, q["width"] * sc / 2.0)

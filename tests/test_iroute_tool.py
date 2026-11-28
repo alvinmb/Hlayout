@@ -193,7 +193,7 @@ def test_m_and_s_cycle_and_replan(tool):
     assert tool.mode == "2layer" and tool.busy
     tool.canvas.pump()
     tool.cycle_collide()
-    assert tool.collide == "walk"
+    assert tool.collide == "shove"
     tool.canvas.pump()
     assert tool.plan is None or tool.plan["mode"] in ("2layer",)
 

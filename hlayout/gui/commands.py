@@ -266,12 +266,13 @@ Attached libraries:
                                        canvas won't move or turn them; no argument
                                        lists the locked parts. Session.lock_parts()
     UNLOCK [<ref,ref,...>|*]           unlock parts (no argument: all)
-    IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] [collide=shove|walk]
+    IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] [collide=nudge|shove|walk]
            [width=<um>] [via=<x,y;x,y...>] [plan=1]
                                        interactive route: route the one SLI nearest
                                        <x,y> (or the shortest SLI of net=); when it
                                        can't walk round, it pushes other nets'
-                                       interactive routes aside (collide=walk: never);
+                                       interactive routes aside and then moves unlocked
+                                       parts (collide=shove: routes only, walk: never);
                                        draws it -- and what it pushed -- as one undo
                                        step and LOCKS it (Autoroute and Unroute leave
                                        it alone). width= the track width, via= points
@@ -2710,7 +2711,7 @@ class CommandInterpreter:
         """IROUTE [<x,y>] [mode=..] [net=..] [plan=1] | LIST | LOCKED | RELEASE --
         interactive route of one SLI."""
         usage = ("usage: IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] "
-                 "[collide=shove|walk] [width=<um>] [via=<x,y;x,y>] [plan=1]"
+                 "[collide=nudge|shove|walk] [width=<um>] [via=<x,y;x,y>] [plan=1]"
                  " | IROUTE LIST [net=<name>] | IROUTE LOCKED | IROUTE RELEASE")
         args = _join_points(list(args), 0, 1)
         sub = args[0].upper() if args else ""
@@ -2762,6 +2763,9 @@ class CommandInterpreter:
                 f"{sm['vias']} via(s), {sm['crossovers']} crossover(s), {sm['jumpers']} jumper(s)")
         if p.get("pushed"):
             what += "; pushes " + ", ".join(dict.fromkeys(p["pushed"]))
+        if p.get("moved"):
+            what += "; moves " + ", ".join(f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm"
+                                           for r, (dx, dy) in p["moved"].items())
         if not p["ok"]:
             return f"IROUTE {p['net']}: not routed ({p['mode']}) -- {p['reason']}"
         if plan_only:
