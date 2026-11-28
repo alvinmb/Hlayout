@@ -41,6 +41,9 @@ DIE_HEIGHT_UM = F.DIE_HEIGHT_UM     # the FreeCAD export's, so both agree
 #: an enclosing package (header) the substrate sits on: its base depth
 PACKAGE_BASE_UM = 500.0
 SUBSTRATE_HEX = "#f7f7f2"
+#: a package cell whose body corner is this close to its origin (um) is
+#: already drawn from the corner -- a header model keeps (0, 0) there
+CORNER_SNAP_UM = 100.0
 GLAZE_HEX = "#38b85a"
 BOND_HEX = "#d4af37"             # gold wire
 #: wire bonds are drawn at least this thick (um) so they show -- a real
@@ -278,7 +281,17 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
                 z = -sub_t + zoff
             else:
                 z = F._rest_z(surf, fx0, fy0, fx1, fy1) + zoff
-            org = entry.get("origin_um") or (0.0, 0.0)
+            org = entry.get("origin_um")
+            if org is None and encloses:
+                # a header / package model with no origin of its own: the
+                # family convention (KOVAR_DIP, chip_wire headers) is the
+                # model's (0, 0) at the body's BOTTOM-LEFT corner -- not
+                # the cell origin, which on library headers sits on pin 1
+                # and threw the package 3.4 mm off the substrate. A cell
+                # already drawn from its corner (outline half-width off
+                # 0) keeps (0, 0).
+                org = (0.0, 0.0) if max(abs(x0), abs(y0)) <= CORNER_SNAP_UM else (x0, y0)
+            org = org or (0.0, 0.0)
             ox, oy = xf((float(org[0]), float(org[1])))
             a = math.radians(rot_deg + float(entry.get("rotation_deg", 0.0)))
             ca, sa = round(math.cos(a), 12), round(math.sin(a), 12)

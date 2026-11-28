@@ -523,6 +523,9 @@ BOND_DIAMETER_UM = 100.0
 DIE_HEIGHT_UM = 500.0
 #: an enclosing package (header) the substrate sits on: its base depth
 PACKAGE_BASE_UM = 500.0
+#: a package cell whose body corner is this close to its origin (um) is
+#: already drawn from the corner -- a header model keeps (0, 0) there
+CORNER_SNAP_UM = 100.0
 _PACKAGE_RGB = (0.54, 0.56, 0.59)
 
 
@@ -826,7 +829,17 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
             # ring centre for a centred LCC/PLCC model (see
             # hlayout.io.component_match.match_chip_carrier_by_name()).
             # Default: the cell origin, as before.
-            org = entry.get("origin_um") or (0.0, 0.0)
+            # A header / package model enclosing the substrate with no
+            # origin of its own follows the family convention (KOVAR_DIP,
+            # chip_wire headers): its (0, 0) is the body's BOTTOM-LEFT
+            # corner -- not the cell origin, which on library headers sits
+            # on pin 1 and threw the package 3.4 mm off the substrate. A
+            # cell already drawn from its corner keeps (0, 0).
+            org = entry.get("origin_um")
+            if org is None and encloses and bb is not None:
+                org = ((0.0, 0.0) if max(abs(bb[0]), abs(bb[1])) <= CORNER_SNAP_UM
+                       else (float(bb[0]), float(bb[1])))
+            org = org or (0.0, 0.0)
             ox_dbu, oy_dbu = xf((float(org[0]), float(org[1])))
             # entry["rotation_deg"] is an extra correction ON TOP OF the
             # placement's own rot_deg -- e.g. from an auto-match that
