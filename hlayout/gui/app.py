@@ -561,6 +561,8 @@ class App(
         self.canvas.on_vias_moved = self._refill_dielectric_after_via_move
         from .hybrid_hooks import HybridHooks
         self.canvas.hybrid_hooks = HybridHooks(self)
+        from .iroute_tool import IRouteTool
+        self.canvas.iroute_tool = IRouteTool(self)
         # weight=1 on the canvas, weight=0 on the right panel: when the
         # window is resized, all the extra/lost space goes to the canvas
         # and the Layers/Console panel stays anchored at a fixed width on

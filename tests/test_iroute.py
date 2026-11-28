@@ -1,0 +1,299 @@
+# HLayout - thick-film hybrid circuit layout
+# Copyright (C) 2026 Alvin Brown
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Interactive route (IROUTE), Phase 1: pick one SLI, route it, lock it."""
+import os
+import shutil
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+pytest.importorskip("shapely")
+pytest.importorskip("scipy")
+
+from hlayout.core.errors import LayoutError
+from hlayout.scripting import Session
+from hlayout.scripting import hybridroute as H
+from hlayout.scripting import iroute as IR
+from hlayout.scripting.shape_router import Terminal, _only_groups
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+PREAMP = os.path.join(ROOT, "LAYOUT_EXAMPLES", "example_pre_amp", "PRE+AMP.gds")
+
+
+@pytest.fixture
+def board(tmp_path):
+    if not os.path.isfile(PREAMP):
+        pytest.skip("PRE+AMP example not present")
+    dst = tmp_path / "PRE+AMP.gds"
+    shutil.copy(PREAMP, dst)
+    if os.path.isfile(PREAMP + ".hlaux"):
+        shutil.copy(PREAMP + ".hlaux", str(dst) + ".hlaux")
+    s = Session.open_design(str(dst))
+    s.unroute()
+    return s
+
+
+def _count(s):
+    return len(s.library.get_cell(s.current_cell_name).shapes)
+
+
+def test_only_groups_keeps_the_two_groups_nearest_the_ends():
+    t = lambda i, x: Terminal(f"t{i}", "N", "COND1", (x, 0, x + 10, 10))
+    groups = {"N": [[t(0, 0)], [t(1, 100)], [t(2, 200)]], "M": [[t(3, 0)], [t(4, 50)]]}
+    out = _only_groups(groups, {"net": "N", "a": [205, 5], "b": [3, 5]})
+    assert list(out) == ["N"]
+    assert {g[0].tid for g in out["N"]} == {"t0", "t2"}
+    assert _only_groups(groups, {"net": "N", "a": [0, 0], "b": [5, 5]}) == {}
+
+
+def test_mode_names():
+    assert IR.norm_mode("2L") == "2layer"
+    assert IR.norm_mode("XOVER") == "xover"
+    with pytest.raises(LayoutError):
+        IR.norm_mode("diagonal")
+
+
+def test_plan_routes_one_sli_and_changes_nothing(board):
+    n0, sl0 = _count(board), board.iroute_slis()
+    x = sl0[0]
+    p = board.iroute_plan(sli=(*x["a"], *x["b"]))
+    assert p["ok"], p["reason"]
+    assert p["net"] == x["net"]
+    assert p["preview"] and p["summary"]["length_um"] > 0
+    assert _count(board) == n0
+    assert len(board.iroute_slis()) == len(sl0)
+
+
+def test_commit_draws_one_connection_and_locks_it(board):
+    sl0 = board.iroute_slis()
+    p = board.iroute(sli=(*sl0[0]["a"], *sl0[0]["b"]))
+    assert p["drawn"] and p["drawn"]["locked"] > 0
+    assert len(board.iroute_slis()) == len(sl0) - 1
+    assert board.iroute_locked() == p["drawn"]["locked"]
+    assert board.find_shorts() == []
+
+
+def test_pick_by_point_takes_the_nearest_sli(board):
+    x = board.iroute_slis()[3]
+    mid = ((x["a"][0] + x["b"][0]) / 2, (x["a"][1] + x["b"][1]) / 2)
+    p = board.iroute_plan(at=mid)
+    assert p["net"] == x["net"]
+
+
+def test_unroute_and_autoroute_leave_locked_routes_alone(board):
+    sl0 = board.iroute_slis()
+    p = board.iroute(sli=(*sl0[0]["a"], *sl0[0]["b"]))
+    locked = board.iroute_locked()
+    u = board.unroute()
+    assert u["locked_kept"] == locked
+    assert board.iroute_locked() == locked
+    assert len(board.iroute_slis()) == len(sl0) - 1
+    # a full Autoroute that removes the old routing still sees them as fixed
+    design, mapping = H.export_design(board, layers=1, keep_existing=False)
+    assert mapping["locked"] == locked
+    assert any(ft["net"] == p["net"] for ft in design["routing"]["fixedTraces"])
+    assert board.iroute_release() == locked
+    assert board.iroute_locked() == 0
+    board.unroute()
+    assert len(board.iroute_slis()) == len(sl0)
+
+
+def test_undo_takes_the_whole_route_out(board):
+    n0 = _count(board)
+    sl0 = board.iroute_slis()
+    board.iroute(sli=(*sl0[0]["a"], *sl0[0]["b"]))
+    assert _count(board) > n0
+    board.undo()
+    assert _count(board) == n0
+    assert board.iroute_locked() == 0
+
+
+def test_jumper_mode_uses_no_crossovers(board):
+    sl0 = board.iroute_slis()
+    p = board.iroute_plan(sli=(*sl0[0]["a"], *sl0[0]["b"]), mode="jumper")
+    assert p["engine"] == "shape"
+    assert p["summary"]["crossovers"] == 0
+
+
+def test_no_sli_left_is_an_error(board):
+    with pytest.raises(LayoutError):
+        board.iroute_plan(net="NO_SUCH_NET_XYZ")
+
+
+OPAMP = os.path.join(ROOT, "LAYOUT_EXAMPLES", "example_op_amp_C&W", "op_amp_C&W.gds")
+
+
+@pytest.fixture
+def opamp(tmp_path):
+    if not os.path.isfile(OPAMP):
+        pytest.skip("op_amp example not present")
+    dst = tmp_path / "op_amp.gds"
+    shutil.copy(OPAMP, dst)
+    if os.path.isfile(OPAMP + ".hlaux"):
+        shutil.copy(OPAMP + ".hlaux", str(dst) + ".hlaux")
+    s = Session.open_design(str(dst))
+    s.unroute()
+    return s
+
+
+def test_no_connect_nets_are_not_slis(opamp):
+    assert not [x for x in opamp.iroute_slis() if x["net"].lower().startswith("unconnected")]
+
+
+def test_an_sli_to_a_header_pin_is_a_header_bond_not_a_track(opamp):
+    lay = opamp._boundary_layer()
+    sb = opamp._boundary_bbox(opamp.library.get_cell(opamp.current_cell_name), lay)
+    off = [x for x in opamp.iroute_slis()
+           if any(not (sb[0] <= e[0] <= sb[2] and sb[1] <= e[1] <= sb[3]) for e in (x["a"], x["b"]))]
+    if not off:
+        pytest.skip("no header SLI on this board")
+    p = opamp.iroute_plan(sli=(*off[0]["a"], *off[0]["b"]))
+    assert not p["ok"] and "header" in p["reason"]
+
+
+def test_crossover_strip_follows_the_router_settings(board):
+    # route until a crossover is needed, then check its strip
+    st = H.load_settings(board.library)
+    st.update(xo_diel_side=200.0, xo_diel_gap=400.0, xo_contact=500.0)
+    H.save_settings(board.library, st)
+    for _ in range(80):
+        sl = board.iroute_slis()
+        if not sl:
+            break
+        for x in sl:
+            p = board.iroute_plan(sli=(*x["a"], *x["b"]), mode="xover", collide="walk")
+            if p["ok"]:
+                break
+        else:
+            break
+        xs = [q for q in p["preview"] if q["kind"] == "crossover"]
+        if xs:
+            c = [x for x in p["routed"]["crossovers"]][0]
+            assert c["widthUm"] + 2 * 200 == c["dielWidthUm"]
+            assert int(c.get("dielGapUm") or 0) == 400
+            assert int(c.get("landUm") or 0) == 500
+            return
+        board.iroute_commit(p)
+    pytest.skip("no crossover was needed")
+
+
+def test_auto_tries_a_crossover_before_a_jumper(board, monkeypatch):
+    seen = []
+    real = IR._run_engine
+
+    def spy(session, design, mapping, mode, *a, **k):
+        seen.append(mode)
+        return real(session, design, mapping, mode, *a, **k)
+    monkeypatch.setattr(IR, "_run_engine", spy)
+    sl = board.iroute_slis()
+    board.iroute_plan(sli=(*sl[0]["a"], *sl[0]["b"]))
+    assert seen[0] in ("xover", "2layer")
+    assert "jumper" not in seen[:1]
+
+
+def test_jumpers_keep_to_the_wire_bond_rules(opamp):
+    # route the board in auto until a jumper is the only way left
+    from hlayout.io.techfile import load_bond_rules
+    br = load_bond_rules(opamp.library)
+    R = opamp._rules_with_drc(opamp.freerouting_rules())
+    land = max(float(R.get("signal_width", 300)), float(R.get("bond_finger", 400) or 400))
+    done = set()
+    for _ in range(120):
+        sl = [x for x in opamp.iroute_slis() if (x["net"], x["a"], x["b"]) not in done]
+        if not sl:
+            break
+        x = sl[0]
+        p = opamp.iroute_plan(sli=(*x["a"], *x["b"]), collide="walk")
+        if not p["ok"]:
+            done.add((x["net"], x["a"], x["b"]))
+            continue
+        js = [q for q in p["preview"] if q["kind"] == "jumper"]
+        if js:
+            assert p["tried"][-1] == "jumper" and "xover" in p["tried"]   # a crossover first
+            for q in js:
+                (x0, y0), (x1, y1) = q["points"]
+                L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+                assert br["min_length"] - 1 <= L <= br["max_length"] + 1
+            assert all(q["width"] == round(land) for q in p["preview"] if q["kind"] == "land")
+            return
+        opamp.iroute_commit(p)
+    pytest.skip("no jumper was needed")
+
+
+def test_a_jumper_attempt_answers_within_seconds(opamp):
+    import time
+    t = time.time()
+    for x in opamp.iroute_slis()[:5]:
+        opamp.iroute_plan(sli=(*x["a"], *x["b"]), mode="jumper")
+    assert time.time() - t < 5 * 2.5
+
+
+def _state(s):
+    cell = s.library.get_cell(s.current_cell_name)
+    shapes = sorted((IR._sig(sh), type(sh).__name__) for sh in cell.shapes)
+    parts = sorted((r.cell_name, tuple(r.origin), r.rotation, bool(r.x_reflection)) for r in cell.srefs)
+    keys = {k: s.library.tech_params.get(k) for k in (IR.LOCK_KEY, IR.ROUTES_KEY)}
+    return shapes, parts, keys
+
+
+def test_shove_pushes_interactive_routes_aside(opamp):
+    # route everything walking round; then shove where walking failed
+    failed = []
+    for _ in range(150):
+        sl = [x for x in opamp.iroute_slis() if (x["net"], x["a"], x["b"]) not in failed]
+        if not sl:
+            break
+        x = sl[0]
+        p = opamp.iroute_plan(sli=(*x["a"], *x["b"]), collide="walk")
+        if p["ok"]:
+            opamp.iroute_commit(p)
+        else:
+            failed.append((x["net"], x["a"], x["b"]))
+    for net, a, b in failed:
+        before = _state(opamp)
+        p = opamp.iroute_plan(sli=(*a, *b), collide="shove")
+        assert _state(opamp) == before                 # planning changes nothing
+        if not p["ok"] or not p["pushed"]:
+            continue
+        assert net not in p["pushed"]
+        d = opamp.iroute_commit(p)
+        assert d["removed"] > 0 and d["pushed"]
+        after = _state(opamp)
+        assert after[1] == before[1]                   # no part moved
+        assert opamp.find_shorts() == []
+        opamp.undo()
+        assert _state(opamp) == before                 # one undo puts it all back
+        return
+    pytest.skip("no blockage that shove could clear on this board")
+
+
+def test_walk_mode_never_moves_anything(board):
+    sl = board.iroute_slis()
+    board.iroute(sli=(*sl[0]["a"], *sl[0]["b"]))
+    p = board.iroute_plan(sli=(*sl[1]["a"], *sl[1]["b"]), collide="walk")
+    assert p["pushed"] == [] and not p.get("steps")
+
+
+def test_bad_collide_mode():
+    with pytest.raises(LayoutError):
+        IR.plan(None, collide="bulldoze")
+
+
+def test_a_tight_mitred_corner_is_split_into_round_legs():
+    from hlayout.core.library import Library
+    from hlayout.core.shapes import Path as P_
+    lib = Library("T")
+    c = lib.new_cell("C")
+    tr = c.add_path(3, [(0, 0), (1000, 0), (1000, 1000)], 300, cap="round")
+    c.add_rectangle(3, 1200, -400, 1600, -200)         # 265 um off the mitred corner
+    far = c.add_path(3, [(0, 3000), (1000, 3000), (1000, 4000)], 300, cap="round")
+    n = H.split_tight_corners(c, [tr, far], 300.0, (3,))
+    assert n == 1
+    paths = [s for s in c.shapes if isinstance(s, P_)]
+    assert [s.points for s in paths if s.points[0] == (0, 0) or s.points[0] == (1000, 0)] == \
+        [[(0, 0), (1000, 0)], [(1000, 0), (1000, 1000)]]
+    assert far in c.shapes                             # room to spare: untouched

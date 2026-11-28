@@ -63,6 +63,7 @@ from .session_hybrid import HybridMixin
 from .session_locks import LocksMixin
 from .session_nets import NetsMixin
 from .session_thermal import ThermalMixin
+from .session_iroute import IRouteMixin
 
 
 # Session's methods by area: the core (files, technology, undo, cells,
@@ -80,6 +81,7 @@ class Session(
     LocksMixin,          # session_locks: part locks
     NetsMixin,           # session_nets: shorts, net tracing, netlists
     ThermalMixin,        # session_thermal: thermal analysis
+    IRouteMixin,         # session_iroute: interactive routing (IROUTE)
 ):
     # An "attached" library is a second (read-mostly) GDSII file kept
     # alongside the current design purely as a source of cells to search

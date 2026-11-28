@@ -27,6 +27,7 @@ Coordinates are the design's own (substrate-local); the caller maps back.
 """
 import heapq
 import math
+import time as _time_mod
 from typing import Dict, List, Optional, Tuple
 
 EPS = 0.5
@@ -36,6 +37,7 @@ _ORTHO = False  # 90-degree routing: _plan searches the orthogonal grid (set by 
 BEND_FACTOR = 2.0  # a bend costs this many track widths of extra length (fewer jogs)
 ORTHO_EXPAND = 40000  # node expansions per orthogonal search (bounds a failed one)
 _EXPAND_CAP = None  # a smaller per-call cap (short stubs), set around the call
+_DEADLINE = None  # wall-clock time (time.time()) a jumper search stops at; set by IROUTE
 _DIRS = {}   # layer -> (axis 'H'/'V', againstDirectionCost); preferred-direction bias  # corner-node cap per connection (bounds failed-search cost)
 Rect = Tuple[float, float, float, float]
 Pt = Tuple[float, float]
@@ -475,7 +477,38 @@ class ShapeProblem:
             if not t.net or t.net.startswith("~") or t.net.lower().startswith("unconnected"):
                 continue
             nets.setdefault(t.net, {}).setdefault(find(t.tid), []).append(t)
-        return {net: list(g.values()) for net, g in nets.items()}
+        groups = {net: list(g.values()) for net, g in nets.items()}
+        only = (d.get("routing") or {}).get("only")
+        if only:
+            groups = _only_groups(groups, only)
+        return groups
+
+
+def _rect_dist(r, x, y) -> float:
+    """Distance from (x, y) to rectangle ``r`` (0 inside)."""
+    dx = max(r[0] - x, 0.0, x - r[2])
+    dy = max(r[1] - y, 0.0, y - r[3])
+    return math.hypot(dx, dy)
+
+
+def _only_groups(groups, only) -> Dict[str, List[List[Terminal]]]:
+    """Interactive route (one SLI): keep only the two copper groups of
+    ``only["net"]`` nearest the SLI's ends ``only["a"]`` / ``only["b"]``
+    (design coordinates). Every other net -- and the net's other groups --
+    is left out of the routing; their pads and copper stay obstacles (or
+    own-net copper), as before. {} when the ends fall in one group."""
+    net = only.get("net")
+    gs = groups.get(net) or []
+    if len(gs) < 2:
+        return {}
+
+    def nearest(pt):
+        x, y = float(pt[0]), float(pt[1])
+        return min(range(len(gs)), key=lambda i: min(_rect_dist(t.rect, x, y) for t in gs[i]))
+    ia, ib = nearest(only["a"]), nearest(only["b"])
+    if ia == ib:
+        return {}
+    return {net: [gs[ia], gs[ib]]}
 
 
 # --------------------------------------------------------------------------- planar search
@@ -1049,6 +1082,7 @@ def _via_escape(P, layer, net, margin, term, blockers, toward):
                 continue
             rect = (x - hl, y - hl, x + hl, y + hl)
             global _EXPAND_CAP
+            cap0 = _EXPAND_CAP
             _EXPAND_CAP = 1500          # a stub to a nearby via: a small search
             # a short stub: plan it in a small local scope (cheap to set up)
             loc = _scope(P.space, layer, [(term[0], term[1], term[0], term[1])], [rect],
@@ -1056,7 +1090,7 @@ def _via_escape(P, layer, net, margin, term, blockers, toward):
             try:
                 path = _plan(P.space, layer, net, margin, [term], [(x, y)], [rect], loc)
             finally:
-                _EXPAND_CAP = None
+                _EXPAND_CAP = cap0      # back to the caller's cap (IROUTE sets one)
             if path is not None:
                 path = P.space.tighten(path, net, margin, loc)
                 L = _polylen(path) if len(path) >= 2 else 0.0
@@ -1276,6 +1310,8 @@ def _jumper_search(P, layer, net, margin, starts, grp, blockers, tries: int = 24
     for _score, a, b in ranked:
         if n_try >= tries:
             break
+        if _DEADLINE is not None and n_try and _time_mod.time() > _DEADLINE:
+            break                                       # interactive route: out of time
         ka, kb = (round(a[0]), round(a[1])), (round(b[0]), round(b[1]))
         if ka in failA or kb in failB or not _bond_ok(P, a, b):
             continue

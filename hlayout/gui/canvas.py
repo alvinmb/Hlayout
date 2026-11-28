@@ -510,7 +510,10 @@ class LayoutCanvas(tk.Canvas):
 
     # --- interactive drawing: mode control -------------------------------
     def set_mode(self, mode):
-        """Switch the active drawing tool: select, rect, poly, path, text, sref, aref, zoomwin, route, wire_bond."""
+        """Switch the active drawing tool: select, rect, poly, path, text, sref, aref, zoomwin, route, wire_bond, iroute."""
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            self.iroute_tool.deactivate()       # leaving Interactive Route
+            self.draw_mode = "select"
         self.cancel_draw()
         self._end_reroute()
         if mode != "select":
@@ -519,6 +522,8 @@ class LayoutCanvas(tk.Canvas):
         if mode == "route":
             self._route_active_layer = self.route_layer_a
         self.draw_mode = mode
+        if mode == "iroute" and self.iroute_tool is not None:
+            self.iroute_tool.activate()
         self.configure(cursor="fleur" if mode == "pan" else "crosshair")
         self._pan_start = None
         self.redraw()
@@ -571,6 +576,8 @@ class LayoutCanvas(tk.Canvas):
         return True
 
     def _mode_hint(self):
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            return self.iroute_tool.hint()
         hints = {
             "select": "Select: click a shape to select it, drag to move, "
                       "double-click to edit, Delete to remove -- or drag "
@@ -670,6 +677,8 @@ class LayoutCanvas(tk.Canvas):
     #: whether the net's SLI was picked out for it (dropped again when the
     #: reroute ends -- route finished or another tool chosen)
     _reroute_target = None
+    #: the Interactive Route tool (gui.iroute_tool.IRouteTool), set by the App
+    iroute_tool = None
     _reroute_focus = False
 
     def _end_reroute(self):
@@ -717,6 +726,17 @@ class LayoutCanvas(tk.Canvas):
                 f"(configure layers/via in Setup > Route Layers...)")
 
     def cancel_draw(self):
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            # Esc drops the preview / running route first; with nothing to
+            # drop it leaves Interactive Route for Select
+            if self.iroute_tool.escape():
+                return
+            self.iroute_tool.deactivate()
+            self.draw_mode = "select"
+            self.redraw()
+            self.on_mode_status(self._mode_hint())
+            self.on_draw_mode_changed("select")
+            return
         if self._carry is not None:
             self._finish_carry(False)
         self._pending_points = []
@@ -1030,6 +1050,9 @@ class LayoutCanvas(tk.Canvas):
         return False
 
     def finish_draw(self):
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            self.iroute_tool.accept()
+            return
         if self.draw_mode == "poly":
             self._commit_poly()
         elif self.draw_mode == "path":
@@ -1192,6 +1215,11 @@ class LayoutCanvas(tk.Canvas):
             self._schedule_redraw()
             return
         x, y = self.to_dbu(e.x, e.y)
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            self._last_mouse_dbu = (x, y)
+            self.on_status(f"x={dbu_to_mm(x):.3f} mm  y={dbu_to_mm(y):.3f} mm")
+            self.iroute_tool.motion(x, y)
+            return
         sx, sy = self._next_draw_point(x, y)
         self._last_mouse_dbu = (sx, sy)
         self.on_status(f"x={dbu_to_mm(sx):.3f} mm  y={dbu_to_mm(sy):.3f} mm")
@@ -1244,6 +1272,9 @@ class LayoutCanvas(tk.Canvas):
             return
         if self.draw_mode == "select":
             self._select_click(e)
+            return
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            self.iroute_tool.click(e)
             return
         if self.draw_mode == "pin_number":
             self._pin_number_click(e)
@@ -3051,6 +3082,8 @@ class LayoutCanvas(tk.Canvas):
         self._draw_sli()
         self._draw_reroute_target()
         self._draw_issue_markers()
+        if self.draw_mode == "iroute" and self.iroute_tool is not None:
+            self.iroute_tool.draw()
 
     # --- Straight-line interconnects (Auto Place) ----------------------------
     #: net class -> SLI colour; a connection longer than SLI_LONG_UM is red

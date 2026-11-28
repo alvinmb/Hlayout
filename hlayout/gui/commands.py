@@ -266,6 +266,21 @@ Attached libraries:
                                        canvas won't move or turn them; no argument
                                        lists the locked parts. Session.lock_parts()
     UNLOCK [<ref,ref,...>|*]           unlock parts (no argument: all)
+    IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] [collide=shove|walk]
+           [width=<um>] [via=<x,y;x,y...>] [plan=1]
+                                       interactive route: route the one SLI nearest
+                                       <x,y> (or the shortest SLI of net=); when it
+                                       can't walk round, it pushes other nets'
+                                       interactive routes aside (collide=walk: never);
+                                       draws it -- and what it pushed -- as one undo
+                                       step and LOCKS it (Autoroute and Unroute leave
+                                       it alone). width= the track width, via= points
+                                       the route must pass through, in order.
+                                       plan=1 reports without drawing. IROUTE alone
+                                       opens the canvas tool (Edit > Interactive Route).
+                                       IROUTE LIST [net=] lists the SLIs; IROUTE
+                                       LOCKED counts locked shapes; IROUTE RELEASE
+                                       unlocks them all. Session.iroute()
     UNROUTE                            delete the routing (tracks, crossover / jumper
                                        lands, dielectric strips, jumper bonds) and go
                                        back to the SLI; one undo step. Also Tools >
@@ -2691,6 +2706,71 @@ class CommandInterpreter:
         refs = self.session.unlock_parts(" ".join(args).replace(" ", ",") if args else "*")
         return "still locked: " + (", ".join(refs) if refs else "none")
 
+    def _cmd_iroute(self, args):
+        """IROUTE [<x,y>] [mode=..] [net=..] [plan=1] | LIST | LOCKED | RELEASE --
+        interactive route of one SLI."""
+        usage = ("usage: IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] "
+                 "[collide=shove|walk] [width=<um>] [via=<x,y;x,y>] [plan=1]"
+                 " | IROUTE LIST [net=<name>] | IROUTE LOCKED | IROUTE RELEASE")
+        args = _join_points(list(args), 0, 1)
+        sub = args[0].upper() if args else ""
+        if not args and self.view is not None:
+            self.view.set_mode("iroute")
+            return "IROUTE: Interactive Route -- click an SLI to route it (Esc leaves)"
+        if sub == "RELEASE":
+            n = self.session.iroute_release()
+            return f"IROUTE: {n} interactive-route shape(s) unlocked"
+        if sub == "LOCKED":
+            return f"IROUTE: {self.session.iroute_locked()} locked interactive-route shape(s)"
+        kw, at, plan_only, listing = {}, None, False, sub == "LIST"
+        for a in args[1:] if listing else args:
+            k, eq, v = a.partition("=")
+            if eq and k.lower() == "mode":
+                kw["mode"] = v
+            elif eq and k.lower() == "net":
+                kw["net"] = v
+            elif eq and k.lower() == "collide":
+                kw["collide"] = v
+            elif eq and k.lower() == "width":
+                try:
+                    kw["width"] = float(v)
+                except ValueError:
+                    raise CommandError(usage)
+            elif eq and k.lower() == "via":
+                kw["waypoints"] = [_parse_point(t) for t in v.split(";") if t.strip()]
+            elif eq and k.lower() == "plan":
+                plan_only = v.lower() not in ("0", "false", "no")
+            elif not eq and at is None and not listing:
+                at = _parse_point(a)
+            else:
+                raise CommandError(usage)
+        if listing:
+            for k_ in ("collide", "width", "waypoints"):
+                kw.pop(k_, None)
+            rows = self.session.iroute_slis(net=kw.get("net"))
+            if not rows:
+                return "IROUTE: no unrouted SLI"
+            return "\n".join([f"IROUTE: {len(rows)} unrouted SLI(s), shortest first"] + [
+                f"  {r['net']:<16} ({r['a'][0]:.0f},{r['a'][1]:.0f}) -> "
+                f"({r['b'][0]:.0f},{r['b'][1]:.0f})  {r['length'] / 1000:.2f} mm" for r in rows])
+        if at is None and "net" not in kw:
+            raise CommandError(usage)
+        fn = self.session.iroute_plan if plan_only else self.session.iroute
+        p = fn(at=at, **kw)
+        sm = p["summary"]
+        what = (f"{p['net']}: {sm['length_um'] / 1000:.2f} mm, {sm['bends']} bend(s), "
+                f"{sm['vias']} via(s), {sm['crossovers']} crossover(s), {sm['jumpers']} jumper(s)")
+        if p.get("pushed"):
+            what += "; pushes " + ", ".join(dict.fromkeys(p["pushed"]))
+        if not p["ok"]:
+            return f"IROUTE {p['net']}: not routed ({p['mode']}) -- {p['reason']}"
+        if plan_only:
+            return f"IROUTE plan ({p['mode']}, cost {p['cost']:g}, {p['time_s']:.2f} s): {what}"
+        if self.view is not None:
+            self.view.recalc_sli()
+        return (f"IROUTE ({p['mode']}, {p['time_s']:.2f} s): {what}; drawn and locked "
+                f"({p['drawn']['locked']} shape(s))")
+
     def _cmd_unroute(self, args):
         """UNROUTE -- delete the routing and go back to the SLI."""
         if args:
@@ -2698,8 +2778,10 @@ class CommandInterpreter:
         r = self.session.unroute()
         if self.view is not None:
             self.view.recalc_sli()
+        kept = (f"; {r['locked_kept']} locked interactive-route shape(s) kept (IROUTE RELEASE "
+                "unlocks them)" if r.get("locked_kept") else "")
         return (f"UNROUTE: {r['tracks']} track(s) and {r['added']} router-added shape(s) "
-                "deleted; the SLI shows what is to route")
+                f"deleted; the SLI shows what is to route{kept}")
 
     def _cmd_iopins(self, args):
         """IOPINS [PLAN|APPLY] [lock=<pins>] -- I/O nets to the pins with the shortest SLI."""

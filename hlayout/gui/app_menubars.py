@@ -217,6 +217,8 @@ class MenuBarsMixin:
         editm.add_command(label="Number Pins...", command=self._number_pins)
         editm.add_command(label="Ref-Des to Pin 1", command=self._refdes_to_pin1)
         editm.add_command(label="Auto-Route Two Pins", command=self._auto_route_two_pins)
+        editm.add_command(label="Interactive Route (pick an SLI)",
+                          command=lambda: self.canvas.set_mode("iroute"))
         editm.add_command(label="Move Wire Bond", command=self._move_wire_bond_tool)
         editm.add_command(label="Delete Wire Bond", command=self._delete_wire_bond_tool)
         editm.add_command(label="Delete Via", command=self._delete_via_tool)

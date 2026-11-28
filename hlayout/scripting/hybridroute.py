@@ -577,7 +577,14 @@ def export_design(session, cell_name: Optional[str] = None, layers: int = 1,
 
     # -- the tracks, vias and jumpers already there (keep_existing) ----------
     fixed, joins, connected, kept_wires = [], [], [], 0
-    if keep_existing:
+    from .iroute import live_locked
+    locked = live_locked(session, name)
+
+    def kept(sh):
+        # keep_existing keeps everything; otherwise only the locked
+        # interactive routes (IROUTE) stay as fixed copper
+        return keep_existing or (sh.layer, *map(round, sh.bbox())) in locked
+    if keep_existing or locked:
         tracer = session.net_tracer(cell_name=name)
         link = {}
 
@@ -593,7 +600,7 @@ def export_design(session, cell_name: Optional[str] = None, layers: int = 1,
         # a jumper already bonded joins the copper at its two ends
         die_boxes = [b for _r, b in nofly if _r in die_refs]
         for sh in cell.shapes:
-            if isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2:
+            if isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2 and kept(sh):
                 a, b = sh.points
                 if any(d[0] <= q[0] <= d[2] and d[1] <= q[1] <= d[3] for d in die_boxes
                        for q in (a, b)):
@@ -621,7 +628,7 @@ def export_design(session, cell_name: Optional[str] = None, layers: int = 1,
             joins.append(join)
 
         for sh in cell.shapes:
-            if sh.layer not in route or getattr(sh, "pin", ""):
+            if sh.layer not in route or getattr(sh, "pin", "") or not kept(sh):
                 continue
             if isinstance(sh, Path):
                 pts = [tuple(q) for q in sh.points]
@@ -752,7 +759,7 @@ def export_design(session, cell_name: Optional[str] = None, layers: int = 1,
                "pads": [p["id"] for p in pads], "wires": [w["id"] for w in wires],
                "unbonded": unbonded, "bond_width": int(round(float(br["width"]))),
                "cell_bonds": n_cell_bonds,
-               "nofly": nofly, "keep_existing": bool(keep_existing),
+               "nofly": nofly, "keep_existing": bool(keep_existing), "locked": len(locked),
                "kept": {"tracks": len(fixed), "joined": len(connected), "jumpers": kept_wires},
                "power_nets": sorted(n for n in all_nets if n.upper() in power),
                "via": {"signal": sig, "power": pwr},
@@ -867,6 +874,60 @@ def ortho_strip(bridge, diel_w: float, gap: float, land: float):
     return [(int(round(x)), int(round(y))) for x, y in list(g.exterior.coords)[:-1]]
 
 
+def split_tight_corners(cell, tracks, clearance: float, layers) -> int:
+    """At every corner of ``tracks`` (round-capped Paths) whose mitred
+    outside corner comes within ``clearance`` of other copper on its layer
+    (copper not touching the track: another net), split the track into two
+    legs there: their round ends overlap into a round corner, as the router
+    planned it. Returns how many corners were split."""
+    from shapely.geometry import LineString
+    from ..core.maskops import shape_to_shapely
+    from ..core.shapes import PathCap
+    rnd = {PathCap.ROUND, "round"}
+    todo = [t for t in tracks if getattr(t, "cap", None) in rnd and len(t.points) >= 3]
+    if not todo:
+        return 0
+    geoms = {}
+    for sh in cell.shapes:
+        if sh.layer in layers:
+            try:
+                g = shape_to_shapely(sh)
+            except Exception:
+                g = None
+            if g is not None and not g.is_empty:
+                geoms[id(sh)] = (sh, g)
+    n = 0
+    for tr in todo:
+        pts = [tuple(p) for p in tr.points]
+        hw = tr.width / 2.0
+        own = LineString(pts).buffer(hw)
+        reach = own.buffer(clearance + hw)
+        foreign = [g for sid, (sh, g) in geoms.items()
+                   if sh is not tr and sh.layer == tr.layer and g.intersects(reach)
+                   and not g.intersects(own.buffer(1.0))]
+        if not foreign:
+            continue
+        cuts = []
+        for k in range(1, len(pts) - 1):
+            leg = LineString(pts[k - 1:k + 2])
+            corner = leg.buffer(hw, cap_style="flat", join_style="mitre").difference(
+                leg.buffer(hw, cap_style="flat"))
+            if corner.area > 1.0 and any(corner.distance(f) < clearance - 0.5 for f in foreign):
+                cuts.append(k)
+        if not cuts:
+            continue
+        i = next(j for j, sh in enumerate(cell.shapes) if sh is tr)
+        pieces, start = [], 0
+        for k in cuts + [len(pts) - 1]:
+            pieces.append(pts[start:k + 1])
+            start = k
+        new = [type(tr)(layer=tr.layer, points=pc, width=tr.width, cap=tr.cap,
+                        datatype=getattr(tr, "datatype", 0)) for pc in pieces if len(pc) >= 2]
+        cell.shapes[i:i + 1] = new
+        n += len(cuts)
+    return n
+
+
 def apply_routed(session, routed: dict, mapping: dict, remove_existing: bool = True) -> dict:
     """Draw the router's result into the cell (one undo step): see the
     module doc. Returns counts and the router's stats / unrouted list."""
@@ -898,9 +959,14 @@ def apply_routed(session, routed: dict, mapping: dict, remove_existing: bool = T
         old_sigs = set() if keeping else {tuple(x) for x in (old.get(mapping["cell"]) or [])}
         if keeping:
             added.extend(tuple(x) for x in (old.get(mapping["cell"]) or []))
+        from .iroute import live_locked
+        locked = live_locked(session, mapping["cell"])
         keep = []
         for sh in cell.shapes:
             sig = (sh.layer, *map(round, sh.bbox()))
+            if sig in locked:                 # an interactive route: locked
+                keep.append(sh)
+                continue
             if sig in old_sigs:
                 continue
             if remove_existing and isinstance(sh, Path) and sh.layer in (la, lb) \
@@ -938,13 +1004,14 @@ def apply_routed(session, routed: dict, mapping: dict, remove_existing: bool = T
                 refused_pads |= {f.get("pad"), t.get("pad")}
         stub_ends = {W(pads[p]["position"]) for p in refused_pads if p in pads}
 
+        drawn_tracks = []
         for t in routed.get("traces") or []:
             pts = [W(q) for q in t.get("points") or []]
             pts = [q for i, q in enumerate(pts) if i == 0 or q != pts[i - 1]]
             if len(pts) < 2 or pts[0] in stub_ends or pts[-1] in stub_ends:
                 continue
-            cell.add_path(L.get(t.get("layer"), la), pts, int(t.get("widthUm") or 300),
-                          cap=cap)
+            drawn_tracks.append(cell.add_path(L.get(t.get("layer"), la), pts,
+                                              int(t.get("widthUm") or 300), cap=cap))
             st["traces"] += 1
         vias = mapping.get("via") or {}
         pnets = {n.upper() for n in (mapping.get("power_nets") or [])}
@@ -1066,6 +1133,14 @@ def apply_routed(session, routed: dict, mapping: dict, remove_existing: bool = T
                 (w.get("to") or {}).get("kind") == "SUBSTRATE_PAD"
             st["jumpers" if jumper else "bonds"] += 1
         st["refused_jumpers"] = refused
+        # a GDS path's corners are mitred, the routers plan them round: a
+        # corner whose mitre comes too near other copper is split into two
+        # round-ended legs (a round corner -- what the router planned)
+        try:
+            clr = float(session._rules_with_drc(session.freerouting_rules()).get("clearance", 150))
+            st["corners_rounded"] = split_tight_corners(cell, drawn_tracks, clr, (la, lb))
+        except Exception as e:                       # never lose the route over it
+            st["corners_rounded"] = {"error": str(e)}
         old[mapping["cell"]] = added
         lib.tech_params[ADDED_KEY] = json.dumps(old)
         if diel is not None and diel >= 0 and st["windows"]:
@@ -1114,9 +1189,16 @@ def unroute(session, cell_name: Optional[str] = None) -> dict:
         if abs((x1 - x0) - (y1 - y0)) > max(2, 0.02 * (x1 - x0)) or x1 - x0 > 5000:
             return False
         return (round((x0 + x1) / 2), round((y0 + y1) / 2)) in vsites
+    from .iroute import live_locked
+    locked = live_locked(session, name)
+    out["locked_kept"] = 0
     with session._batch():
         keep = []
         for sh in cell.shapes:
+            if (sh.layer, *map(round, sh.bbox())) in locked:
+                out["locked_kept"] += 1          # an interactive route: locked
+                keep.append(sh)
+                continue
             if (sh.layer, *map(round, sh.bbox())) in sigs:
                 out["added"] += 1
                 continue
