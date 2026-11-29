@@ -83,7 +83,7 @@ def improve_for_routing(session, cell_name: Optional[str] = None, passes: int = 
     layers = H.layers_for(session) if layers is None else int(layers)
     locked = set(session.locked_parts(cell))
     t0 = time.time()
-    session.unroute(cell_name=cell)
+    session.unroute(cell_name=cell, keep_locked=True)
     best, d, r = _score(session, cell, layers, iters)
     conns = int(r["stats"].get("connections", 0))
     first = best

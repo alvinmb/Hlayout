@@ -590,7 +590,7 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         if best is not None and n <= best["n"]:
             self._say(f"nudge pass {N['pass']}: {n} routed, no better than {best['n']} -- "
                       "moves undone, best routing put back")
-            H.unroute(s, cell)
+            H.unroute(s, cell, keep_locked=True)
             NG.apply(s, cell, {r: (-dx, -dy) for r, (dx, dy) in N["last"].items()})
             H.apply_routed(s, best["routed"], best["mapping"], remove_existing=True)
             H.tidy(s, cell, True, best["routed"]["design"]["routing"]["orthogonal"],
@@ -638,7 +638,7 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         self._say(f"nudge pass {N['pass']}: " + ", ".join(
             f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm" for r, (dx, dy) in moves.items())
             + " -- routing again")
-        H.unroute(s, cell)
+        H.unroute(s, cell, keep_locked=True)
         NG.apply(s, cell, moves)
         self.app.refresh_all()
         self._nudging = True

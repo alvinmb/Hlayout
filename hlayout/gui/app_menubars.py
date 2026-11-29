@@ -219,6 +219,7 @@ class MenuBarsMixin:
         editm.add_command(label="Auto-Route Two Pins", command=self._auto_route_two_pins)
         editm.add_command(label="Interactive Route (pick an SLI)",
                           command=lambda: self.canvas.set_mode("iroute"))
+        editm.add_command(label="Rip Up One Connection", command=self._rip_up_one_tool)
         editm.add_command(label="Move Wire Bond", command=self._move_wire_bond_tool)
         editm.add_command(label="Delete Wire Bond", command=self._delete_wire_bond_tool)
         editm.add_command(label="Delete Via", command=self._delete_via_tool)
@@ -268,6 +269,7 @@ class MenuBarsMixin:
                            command=lambda: __import__("hlayout.gui.autoroute_window",
                                                       fromlist=["x"]).open_autoroute_window(self))
         toolsm.add_command(label="Unroute All", command=self.unroute_all)
+        toolsm.add_command(label="Count SLIs", command=self.count_slis)
         toolsm.add_command(label="Thermal Analysis...", command=lambda: open_thermal_window(self))
         toolsm.add_command(label="Generate Dielectric Fill...", command=self.show_dielectric_dialog)
         toolsm.add_command(label="Remove Dielectric Fill", command=self.remove_dielectric_fill)

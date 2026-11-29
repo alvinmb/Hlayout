@@ -32,8 +32,8 @@ PREAMP = os.path.join(ROOT, "LAYOUT_EXAMPLES", "example_pre_amp", "PRE+AMP.gds")
 
 
 class FakeEvent:
-    def __init__(self, x, y, shift=False):
-        self.x, self.y, self.state = x, y, 1 if shift else 0
+    def __init__(self, x, y, shift=False, ctrl=False):
+        self.x, self.y, self.state = x, y, (1 if shift else 0) | (4 if ctrl else 0)
 
 
 class FakeCanvas:
@@ -300,3 +300,34 @@ def test_width_changes_the_track(tool):
     if tool.plan is None:
         pytest.skip("no room at 500 um")
     assert {q["width"] for q in tool.plan["preview"] if q["kind"] == "track"} == {500}
+
+
+def test_ctrl_click_rips_up_a_route_and_the_status_counts(tool):
+    x = tool.slis()[0]
+    tool.click(FakeEvent(*_mid_px(tool, x)))
+    tool.canvas.pump()
+    tool.accept()
+    n = len(tool.session.iroute_slis())
+    assert f"{n} SLI" in tool.canvas.status[-1]
+    tr = [q for q in tool.alts[-1]["preview"] if q["kind"] == "track"][0]["points"] \
+        if tool.alts else None
+    p = tool.session.iroute_plan(sli=(*tool.slis()[0]["a"], *tool.slis()[0]["b"]))
+    tool.session.iroute_commit(p)
+    tr = [q for q in p["preview"] if q["kind"] == "track"][0]["points"]
+    m = ((tr[0][0] + tr[1][0]) / 2, (tr[0][1] + tr[1][1]) / 2)
+    n1 = len(tool.session.iroute_slis())
+    tool.click(FakeEvent(*tool.canvas.to_px(*m), ctrl=True))
+    assert len(tool.session.iroute_slis()) == n1 + 1
+    assert "Ripped up" in tool.canvas.status[-1] and "left" in tool.canvas.status[-1]
+
+
+def test_rip_up_mode_rips_on_a_plain_click(tool):
+    p = tool.session.iroute_plan(sli=(*tool.slis()[0]["a"], *tool.slis()[0]["b"]))
+    tool.session.iroute_commit(p)
+    tr = [q for q in p["preview"] if q["kind"] == "track"][0]["points"]
+    m = ((tr[0][0] + tr[1][0]) / 2, (tr[0][1] + tr[1][1]) / 2)
+    tool.rip_mode = True
+    assert "Rip Up One Connection" in tool.hint()
+    n1 = len(tool.session.iroute_slis())
+    tool.click(FakeEvent(*tool.canvas.to_px(*m)))
+    assert len(tool.session.iroute_slis()) == n1 + 1

@@ -1156,7 +1156,7 @@ def apply_routed(session, routed: dict, mapping: dict, remove_existing: bool = T
     return st
 
 
-def unroute(session, cell_name: Optional[str] = None) -> dict:
+def unroute(session, cell_name: Optional[str] = None, keep_locked: bool = False) -> dict:
     """Take the routing out and go back to the SLI (one undo step): every
     track (an unpinned path on either conductor) and everything Hybrid Route
     drew for its crossovers and jumpers -- the via / jumper lands, the local
@@ -1192,12 +1192,16 @@ def unroute(session, cell_name: Optional[str] = None) -> dict:
     from .iroute import live_locked
     locked = live_locked(session, name)
     out["locked_kept"] = 0
+    out["interactive"] = 0
     with session._batch():
         keep = []
         for sh in cell.shapes:
             if (sh.layer, *map(round, sh.bbox())) in locked:
-                out["locked_kept"] += 1          # an interactive route: locked
-                keep.append(sh)
+                if keep_locked:
+                    out["locked_kept"] += 1      # an interactive route: kept
+                    keep.append(sh)
+                else:
+                    out["interactive"] += 1      # Unroute All: it goes too
                 continue
             if (sh.layer, *map(round, sh.bbox())) in sigs:
                 out["added"] += 1
@@ -1212,6 +1216,10 @@ def unroute(session, cell_name: Optional[str] = None) -> dict:
         cell.shapes[:] = keep
         old.pop(name, None)
         lib.tech_params[ADDED_KEY] = json.dumps(old)
+        if not keep_locked:
+            from .iroute import _save_locked, _save_routes
+            _save_locked(lib, name, set())
+            _save_routes(lib, name, {})
     session._notify()
     return out
 
@@ -1390,7 +1398,7 @@ def nudge_and_reroute(session, cell_name, st, routed, mapping, passes=None, max_
             break
         note(f"nudge pass {k + 1}: " + ", ".join(
             f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm" for r, (dx, dy) in moves.items()))
-        unroute(session, cell_name)
+        unroute(session, cell_name, keep_locked=True)
         NG.apply(session, cell_name, moves)
         n_st, n_routed, n_map = reroute()
         n = n_st["stats"].get("routed", 0)
@@ -1403,7 +1411,7 @@ def nudge_and_reroute(session, cell_name, st, routed, mapping, passes=None, max_
         else:
             note(f"nudge pass {k + 1}: {n} routed, no better than {best[0]} -- moves undone, "
                  "best routing put back")
-            unroute(session, cell_name)
+            unroute(session, cell_name, keep_locked=True)
             NG.apply(session, cell_name, {r: (-dx, -dy) for r, (dx, dy) in moves.items()})
             apply_routed(session, best[2], best[3], remove_existing=True)
             d_ = best[2]["design"]

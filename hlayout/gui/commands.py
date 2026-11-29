@@ -279,13 +279,16 @@ Attached libraries:
                                        the route must pass through, in order.
                                        plan=1 reports without drawing. IROUTE alone
                                        opens the canvas tool (Edit > Interactive Route).
-                                       IROUTE LIST [net=] lists the SLIs; IROUTE
+                                       IROUTE COUNT counts the SLIs left (per net);
+                                       IROUTE RIPUP <x,y> rips up the one connection
+                                       there; IROUTE LIST [net=] lists the SLIs; IROUTE
                                        LOCKED counts locked shapes; IROUTE RELEASE
                                        unlocks them all. Session.iroute()
-    UNROUTE                            delete the routing (tracks, crossover / jumper
+    UNROUTE [KEEP]                     delete the routing (tracks, crossover / jumper
                                        lands, dielectric strips, jumper bonds) and go
-                                       back to the SLI; one undo step. Also Tools >
-                                       Unroute All and Session.unroute()
+                                       back to the SLI; one undo step. Interactive
+                                       routes (IROUTE) go too; KEEP keeps them.
+                                       Also Tools > Unroute All and Session.unroute()
     IOPINS [PLAN|APPLY] [lock=<pin,pin,...>]
                                        move the I/O nets to the header pins that
                                        shorten the SLI (free pins too, no crossing
@@ -2712,6 +2715,7 @@ class CommandInterpreter:
         interactive route of one SLI."""
         usage = ("usage: IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] "
                  "[collide=nudge|shove|walk] [width=<um>] [via=<x,y;x,y>] [plan=1]"
+                 " | IROUTE COUNT | IROUTE RIPUP <x,y>"
                  " | IROUTE LIST [net=<name>] | IROUTE LOCKED | IROUTE RELEASE")
         args = _join_points(list(args), 0, 1)
         sub = args[0].upper() if args else ""
@@ -2723,6 +2727,21 @@ class CommandInterpreter:
             return f"IROUTE: {n} interactive-route shape(s) unlocked"
         if sub == "LOCKED":
             return f"IROUTE: {self.session.iroute_locked()} locked interactive-route shape(s)"
+        if sub == "COUNT":
+            c = self.session.iroute_count()
+            return "\n".join([f"IROUTE: {c['total']} SLI(s) left on {c['nets']} net(s)"] +
+                             [f"  {n:>3}  {net}" for net, n in c["by_net"].items()])
+        if sub == "RIPUP":
+            rest = _join_points(list(args[1:]), 0, 1)
+            if len(rest) != 1:
+                raise CommandError("usage: IROUTE RIPUP <x,y>")
+            r = self.session.iroute_ripup(_parse_point(rest[0]))
+            if self.view is not None:
+                self.view.recalc_sli()
+            what = ("its interactive route" if r["kind"] == "route" else
+                    f"{r['removed']} track(s), {len(r.get('vias') or [])} via(s)")
+            return (f"IROUTE RIPUP: one connection of {r.get('net') or 'the net'} out ({what}); "
+                    f"{self.session.iroute_count()['total']} SLI(s) left")
         kw, at, plan_only, listing = {}, None, False, sub == "LIST"
         for a in args[1:] if listing else args:
             k, eq, v = a.partition("=")
@@ -2776,14 +2795,15 @@ class CommandInterpreter:
                 f"({p['drawn']['locked']} shape(s))")
 
     def _cmd_unroute(self, args):
-        """UNROUTE -- delete the routing and go back to the SLI."""
-        if args:
-            raise CommandError("usage: UNROUTE")
-        r = self.session.unroute()
+        """UNROUTE [KEEP] -- delete the routing (interactive routes too; KEEP keeps them)."""
+        if args and [a.upper() for a in args] != ["KEEP"]:
+            raise CommandError("usage: UNROUTE [KEEP]")
+        r = self.session.unroute(keep_locked=bool(args))
         if self.view is not None:
             self.view.recalc_sli()
-        kept = (f"; {r['locked_kept']} locked interactive-route shape(s) kept (IROUTE RELEASE "
-                "unlocks them)" if r.get("locked_kept") else "")
+        kept = (f"; {r['locked_kept']} interactive-route shape(s) kept" if r.get("locked_kept")
+                else f"; {r['interactive']} interactive-route shape(s) deleted too"
+                if r.get("interactive") else "")
         return (f"UNROUTE: {r['tracks']} track(s) and {r['added']} router-added shape(s) "
                 f"deleted; the SLI shows what is to route{kept}")
 

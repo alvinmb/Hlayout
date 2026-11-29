@@ -202,6 +202,30 @@ class HybridCommandsMixin:
         self.status.set(msg)
         self.refresh_all()
 
+    def _rip_up_one_tool(self):
+        """Edit > Rip Up One Connection: click a track or an interactive
+        route and that one connection comes out (one undo step) -- its SLI
+        comes back. Stays armed; Esc exits. See Session.iroute_ripup()."""
+        self.canvas.set_mode("iroute")
+        tool = self.canvas.iroute_tool
+        if tool is not None:
+            tool.rip_mode = True
+            self.canvas.on_mode_status(tool.hint())
+
+    def count_slis(self):
+        """Tools > Count SLIs: how many straight-line interconnects are left
+        to route, overall and per net (IROUTE COUNT)."""
+        try:
+            c = self.session.iroute_count(cell_name=self.canvas.cell_name)
+        except LayoutError as e:
+            dialogs.show_error("Count SLIs", str(e), parent=self)
+            return
+        head = (f"{c['total']} SLI{'' if c['total'] == 1 else 's'} left to route, "
+                f"on {c['nets']} net{'' if c['nets'] == 1 else 's'}")
+        self.status.set(head)
+        lines = [head, ""] + [f"{n:>3}  {net}" for net, n in c["by_net"].items()]
+        dialogs.show_scrollable_text("Count SLIs", lines, parent=self)
+
     def unroute_all(self):
         """Tools > Unroute All: delete the routing, back to the SLI (Ctrl+Z undoes)."""
         try:
@@ -211,9 +235,9 @@ class HybridCommandsMixin:
             return
         self.canvas.recalc_sli()
         self.refresh_all()
-        self.status.set(f"Unrouted: {r['tracks']} track(s), {r.get('vias', 0)} via(s) and "
-                        f"{r['added']} router-added "
-                        "shape(s) deleted -- Ctrl+Z to undo")
+        self.status.set(f"Unrouted: {r['tracks']} track(s), {r.get('vias', 0)} via(s), "
+                        f"{r['added']} router-added and {r.get('interactive', 0)} "
+                        "interactive-route shape(s) deleted -- Ctrl+Z to undo")
 
     def fan_out_die_bonds(self):
         """Tools > Fan Out Die Bonds...: a bond finger and a wire bond for

@@ -1164,15 +1164,17 @@ class RoutingMixin:
 
     autoroute = hybrid_route
 
-    def unroute(self, cell_name: Optional[str] = None) -> dict:
+    def unroute(self, cell_name: Optional[str] = None, keep_locked: bool = False) -> dict:
         """Delete the routing and go back to the SLI (one undo step): every
         track (unpinned path on either conductor) and what Hybrid Route added
         -- crossover / jumper lands, local dielectric strips, jumper bonds.
         Flat vias from any router (pads on both conductors and the window)
-        go too. Pads, parts and die bonds stay. Returns {"tracks", "added",
-        "vias"}."""
+        go too, and so do the interactive routes (IROUTE), unlocked as they
+        go -- unless ``keep_locked``, which keeps them. Pads, parts and die
+        bonds stay. Returns {"tracks", "added", "vias", "interactive",
+        "locked_kept"}."""
         from . import hybridroute
-        return hybridroute.unroute(self, cell_name=cell_name)
+        return hybridroute.unroute(self, cell_name=cell_name, keep_locked=keep_locked)
 
     def optimize_vias(self, cell_name: Optional[str] = None, progress=None, **rules) -> dict:
         """Take out every via of the routed cell that can safely go: the

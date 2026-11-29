@@ -912,6 +912,294 @@ def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget) -> di
     return {"plan": p1}
 
 
+# --- counting and ripping up ------------------------------------------------------
+
+def count(session, cell_name: Optional[str] = None) -> dict:
+    """How many SLIs are left: {"total", "nets": n nets with one,
+    "by_net": {net: n}} (no-connect nets left out, as slis())."""
+    by = {}
+    for x in slis(session, cell_name):
+        by[x["net"]] = by.get(x["net"], 0) + 1
+    return {"total": sum(by.values()), "nets": len(by),
+            "by_net": dict(sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))}
+
+
+def _route_at(session, name, at, tol):
+    """The live interactive route with copper within ``tol`` of ``at``
+    (the nearest), or None."""
+    from shapely.geometry import Point
+    from ..core.maskops import shape_to_shapely
+    pt = Point(at)
+    cell = session.library.get_cell(name)
+    routes = live_routes(session, name)
+    owner = {sig: rid for rid, r in routes.items() for sig in r["sigs"]}
+    best, bd = None, tol
+    for sh in cell.shapes:
+        rid = owner.get(_sig(sh))
+        if rid is None:
+            continue
+        try:
+            g = shape_to_shapely(sh)
+        except Exception:
+            continue
+        if g is None:
+            continue
+        d = g.distance(pt)
+        if d <= bd:
+            best, bd = rid, d
+    return best
+
+
+def _chain_ends(cell, layers, at, tol, pads=(), vias=()):
+    """The connection a track under ``at`` belongs to: follow it both ways
+    while exactly one other track touches the end it reaches -- a corner,
+    or the same point on the other conductor through a via / crossover
+    contact (``vias``: their centres) -- and stop at anything else: a pad
+    (``pads``: pin boxes), a branch, a T-junction (another track ending on
+    this one's side), a loose end. Copper touching counts, not exact
+    coordinates. Returns {"ends": (A, B), "tracks", "joints"} or None."""
+    from ..core.shapes import Path
+    tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer in layers
+              and not getattr(sh, "pin", "") and len(sh.points) >= 2]
+    if not tracks:
+        return None
+
+    def dseg(p, t):
+        return min(_pt_seg(p[0], p[1], *t.points[i - 1], *t.points[i])
+                   for i in range(1, len(t.points)))
+    best, bd = None, None
+    for t in tracks:
+        d = dseg(at, t) - t.width / 2.0
+        if bd is None or d < bd:
+            best, bd = t, d
+    if best is None or bd > tol:
+        return None
+    via_pts = [tuple(v) for v in vias]
+
+    def at_via(p):
+        return any(math.hypot(p[0] - v[0], p[1] - v[1]) < 2.0 for v in via_pts)
+
+    def on_pad(p):
+        return any(b[0] - 1 <= p[0] <= b[2] + 1 and b[1] - 1 <= p[1] <= b[3] + 1 for b in pads)
+
+    def touching_end(t, p):
+        """Other tracks whose copper reaches the end ``p`` of ``t``."""
+        out = []
+        for u in tracks:
+            if u is t:
+                continue
+            if u.layer != t.layer and not at_via(p):
+                continue
+            if dseg(p, u) <= (u.width + (t.width if u.layer == t.layer else 0)) / 2.0 + 1.0:
+                out.append(u)
+        return out
+
+    def tees(t):
+        """Points on ``t``'s side where another track ends (a T-junction),
+        as (arc position along t, (x, y))."""
+        from ..core.ripup import _arclen, _seg_proj
+        S = _arclen(t.points)
+        out = []
+        for u in tracks:
+            if u is t or u.layer != t.layer:
+                continue
+            for e in (u.points[0], u.points[-1]):
+                if min(math.hypot(e[0] - q[0], e[1] - q[1]) for q in (t.points[0], t.points[-1])) \
+                        <= (u.width + t.width) / 2.0 + 1.0:
+                    continue                      # meets t at an end, not its side
+                for i in range(1, len(t.points)):
+                    tt, d, xy = _seg_proj(e, t.points[i - 1], t.points[i])
+                    if d <= t.width / 2.0 + 1.0:
+                        out.append((S[i - 1] + tt * (S[i] - S[i - 1]), xy))
+                        break
+        return sorted(out)
+
+    def pos(t, p):
+        from ..core.ripup import _arclen, _seg_proj
+        S = _arclen(t.points)
+        best_ = None
+        for i in range(1, len(t.points)):
+            tt, d, _xy = _seg_proj(p, t.points[i - 1], t.points[i])
+            if best_ is None or d < best_[0]:
+                best_ = (d, S[i - 1] + tt * (S[i] - S[i - 1]))
+        return best_[1]
+
+    chain, joints, cut = {id(best): best}, [], [False]
+
+    def walk(t, p, frm):
+        """From arc position ``frm`` on t towards its end ``p``."""
+        while True:
+            tp = pos(t, p)
+            ahead = [(abs(q - frm), xy) for q, xy in tees(t)
+                     if (tp - frm) * (q - frm) > 0 and abs(q - frm) < abs(tp - frm)]
+            if ahead:
+                cut[0] = True
+                return min(ahead)[1]              # stop at the T-junction
+            if on_pad(p):
+                return p
+            nb = touching_end(t, p)
+            if len(nb) != 1 or id(nb[0]) in chain:
+                return p
+            u = nb[0]
+            ue = min((tuple(u.points[0]), tuple(u.points[-1])),
+                     key=lambda e: math.hypot(e[0] - p[0], e[1] - p[1]))
+            if math.hypot(ue[0] - p[0], ue[1] - p[1]) > (u.width + t.width) / 2.0 + 1.0:
+                return p                          # p lands on u's side: a T
+            joints.append((int(round(p[0])), int(round(p[1]))))
+            joints.append((int(round(ue[0])), int(round(ue[1]))))
+            chain[id(u)] = u
+            t, frm = u, pos(u, ue)
+            p = tuple(u.points[-1]) if ue == tuple(u.points[0]) else tuple(u.points[0])
+    c0 = pos(best, at)
+    A = walk(best, tuple(best.points[0]), c0)
+    B = walk(best, tuple(best.points[-1]), c0)
+    A = (int(round(A[0])), int(round(A[1])))
+    B = (int(round(B[0])), int(round(B[1])))
+    if A == B and len(chain) == 1:
+        return None
+    return {"ends": (A, B), "tracks": list(chain.values()), "joints": joints, "cut": cut[0]}
+
+
+def _drop_bare_strips(session, name) -> int:
+    """Local dielectric strips with no 2nd-conductor copper over them any
+    more (their crossover was ripped up): taken out. Returns how many."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from ..core.maskops import shape_to_shapely
+    from ..io.techfile import dielectric_layer_number
+    diel = dielectric_layer_number(session.library)
+    if diel < 0:
+        return 0
+    cell = session.library.get_cell(name)
+    _la, lb = session._route_layers()
+    fill = getattr(session, "DIELECTRIC_FILL_DATATYPE", None)
+    c2 = [shape_to_shapely(sh) for sh in cell.shapes if sh.layer == lb]
+    c2 = unary_union([g for g in c2 if g is not None]) if c2 else None
+    keep, n = [], 0
+    for sh in cell.shapes:
+        if sh.layer == diel and fill is not None and getattr(sh, "datatype", 0) == fill:
+            g = shape_to_shapely(sh)
+            # a strip, not a full sheet: narrow one way
+            b = g.bounds if g is not None else None
+            if b and min(b[2] - b[0], b[3] - b[1]) < 3000 and (c2 is None or not g.intersects(c2)):
+                n += 1
+                continue
+        keep.append(sh)
+    if n:
+        cell.shapes[:] = keep
+    return n
+
+
+def ripup(session, at, cell_name: Optional[str] = None, tol: Optional[float] = None) -> dict:
+    """Rip up the one connection under the point ``at`` (one undo step):
+    an interactive route there goes whole (tracks, crossover, dielectric
+    strip, contacts, jumper lands and bond); any other track is taken out
+    from that track to the nearest pad or T-junction each way, through
+    vias and crossover contacts (Session.rip_up_between), and a dielectric
+    strip left with no crossover over it goes too. The SLI comes back.
+    Returns {"net", "kind": "route" | "track", "removed", ...}."""
+    name = cell_name or session.current_cell_name
+    if name is None:
+        raise LayoutError("no current cell; call new_cell()/use_cell() first")
+    if tol is None:
+        tol = 100.0
+    rid = _route_at(session, name, at, tol)
+    if rid is not None:
+        net = live_routes(session, name)[rid]["net"]
+        with session._batch():
+            n = _remove_route(session, name, rid)
+            strips = _drop_bare_strips(session, name)
+        session._notify()
+        return {"net": net, "kind": "route", "removed": n, "strips": strips}
+    cell = session.library.get_cell(name)
+    la, lb = session._route_layers()
+    pads, vias = [], []
+    try:
+        # every pad the router knows -- substrate pads, bond fingers, part
+        # pins -- plus the tracer's named pins, in world coordinates
+        from . import hybridroute as H
+        from . import shape_router as SR
+        d_, m_ = H.export_design(session, name, layers=2, ripup_passes=0, exclude_nets=[],
+                                 keep_existing=False)
+        ox, oy = m_["origin"]
+        rects = [SR._rect_of_pad(q) for q in d_.get("substratePads") or []]
+        for c in d_.get("components") or []:
+            for k in ("pinA", "pinB"):
+                if c.get(k):
+                    rects.append(SR._comp_pin_rect(c, c[k]))
+        pads = [(r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy) for r in rects]
+    except Exception:
+        pads = []
+    try:
+        tr0 = session.net_tracer(cell_name=name)
+        pads += [tuple(tr0.pin_box(p)) for p in tr0.pin_node if tr0.pin_box(p)]
+    except Exception:
+        pass
+    try:
+        from ..io.specctra import find_vias
+        vias = [(x, y) for x, y, _w in find_vias(cell, (la, lb))]
+    except Exception:
+        vias = []
+    ch = _chain_ends(cell, (la, lb), at, tol, pads=pads, vias=vias)
+    if ch is None:
+        raise LayoutError(f"no track at ({at[0] / 1000:.3f}, {at[1] / 1000:.3f}) mm -- "
+                          "click on a track or a route")
+    from ..io.techfile import dielectric_layer_number
+    diel = dielectric_layer_number(session.library)
+    net = None
+    try:
+        from ..io.techfile import load_net_names
+        tr = session.net_tracer(cell_name=name).trace_point(at[0], at[1], tol=tol)
+        if tr is not None:
+            tr.name_from(load_net_names(session.library))
+            net = tr.name if tr.name not in (None, "unnamed") else None
+    except Exception:
+        net = None
+    joints = {tuple(j) for j in ch["joints"]}
+
+    def joint_part(sh):
+        # a flat via / crossover contact at a joint of the connection: a
+        # square pad on a conductor (or its window on the dielectric)
+        # centred on the joint, no pin
+        if getattr(sh, "pin", "") or sh.layer not in (la, lb, diel) or hasattr(sh, "width"):
+            return False
+        x0, y0, x1, y1 = sh.bbox()
+        if abs((x1 - x0) - (y1 - y0)) > max(2, 0.02 * (x1 - x0)) or x1 - x0 > 5000:
+            return False
+        return (int(round((x0 + x1) / 2)), int(round((y0 + y1) / 2))) in joints
+    if ch.get("cut"):
+        # it stops partway along a track (a T-junction there): cut the
+        # tracks exactly at the two stops, as Rip Up and Reroute does
+        with session._batch():
+            res = session.rip_up_between(ch["ends"][0], ch["ends"][1], cell_name=name, tol=1.0)
+            res["strips"] = _drop_bare_strips(session, name)
+        session._notify()
+        res.update(kind="track", removed=int(res.get("tracks") or 0), ends=list(ch["ends"]),
+                   net=res.get("net") or net)
+        return res
+    gone = {id(t) for t in ch["tracks"]}
+    with session._batch():
+        keep, vias = [], set()
+        for sh in cell.shapes:
+            if id(sh) in gone:
+                continue
+            if joints and joint_part(sh):
+                x0, y0, x1, y1 = sh.bbox()
+                vias.add((int(round((x0 + x1) / 2)), int(round((y0 + y1) / 2))))
+                continue
+            keep.append(sh)
+        cell.shapes[:] = keep
+        strips = _drop_bare_strips(session, name)
+        if vias and diel >= 0 and session._has_full_dielectric(cell, diel):
+            try:
+                session.generate_dielectric(cell_name=name)
+            except Exception:
+                pass
+    session._notify()
+    return {"net": net, "kind": "track", "removed": len(gone), "vias": sorted(vias),
+            "strips": strips, "ends": list(ch["ends"])}
+
+
 # --- commit -----------------------------------------------------------------------
 
 def _apply(session, p) -> set:

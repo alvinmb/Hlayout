@@ -88,7 +88,7 @@ def test_unroute_and_autoroute_leave_locked_routes_alone(board):
     sl0 = board.iroute_slis()
     p = board.iroute(sli=(*sl0[0]["a"], *sl0[0]["b"]))
     locked = board.iroute_locked()
-    u = board.unroute()
+    u = board.unroute(keep_locked=True)            # what Autoroute's own passes do
     assert u["locked_kept"] == locked
     assert board.iroute_locked() == locked
     assert len(board.iroute_slis()) == len(sl0) - 1
@@ -353,3 +353,74 @@ def test_a_jumper_land_keeps_the_spacing_at_its_corners():
     x = y = 2000.0 + 360.0
     assert SR._point_clear(sp, x, y, 200.0 + 300.0, "B", sp.layer_blockers("COND1"))
     assert not SR._land_clear(sp, x, y, 200.0, "B", sp.layer_blockers("COND1"))
+
+
+@pytest.fixture
+def routed(tmp_path):
+    """PRE+AMP as committed: routed by Autoroute."""
+    if not os.path.isfile(PREAMP):
+        pytest.skip("PRE+AMP example not present")
+    dst = tmp_path / "PRE+AMP_routed.gds"
+    shutil.copy(PREAMP, dst)
+    if os.path.isfile(PREAMP + ".hlaux"):
+        shutil.copy(PREAMP + ".hlaux", str(dst) + ".hlaux")
+    return Session.open_design(str(dst))
+
+
+def test_count_matches_the_sli_list(board):
+    c = board.iroute_count()
+    sl = board.iroute_slis()
+    assert c["total"] == len(sl) == sum(c["by_net"].values())
+    assert c["nets"] == len({x["net"] for x in sl})
+
+
+def test_rip_up_an_interactive_route_brings_its_sli_back(board):
+    n0 = board.iroute_count()["total"]
+    x = board.iroute_slis()[5]
+    p = board.iroute(sli=(*x["a"], *x["b"]))
+    tr = [q for q in p["preview"] if q["kind"] == "track"][0]["points"]
+    assert board.iroute_count()["total"] == n0 - 1
+    r = board.iroute_ripup(((tr[0][0] + tr[1][0]) / 2, (tr[0][1] + tr[1][1]) / 2))
+    assert r["kind"] == "route" and r["net"] == p["net"]
+    assert board.iroute_count()["total"] == n0
+    assert board.iroute_locked() == 0
+
+
+def test_rip_up_one_autoroute_connection_at_a_time(routed):
+    import random
+    from hlayout.core.shapes import Path
+    name = routed.current_cell_name
+    la, lb = routed._route_layers()
+    cell = lambda: routed.library.get_cell(name)
+    tracks = [t for t in cell().shapes if isinstance(t, Path) and t.layer in (la, lb)
+              and not getattr(t, "pin", "")]
+    before = _state(routed)
+    n0 = routed.iroute_count()["total"]
+    for t in random.Random(5).sample(tracks, 10):
+        mid = ((t.points[0][0] + t.points[1][0]) / 2, (t.points[0][1] + t.points[1][1]) / 2)
+        r = routed.iroute_ripup(mid)
+        assert r["kind"] == "track" and r["removed"] >= 1
+        assert routed.iroute_count()["total"] == n0 + 1          # exactly one connection
+        assert routed.find_shorts() == []
+        routed.undo()
+        assert _state(routed) == before
+
+
+def test_rip_up_needs_a_track(board):
+    with pytest.raises(LayoutError):
+        board.iroute_ripup((-10 ** 7, -10 ** 7))
+
+
+def test_unroute_all_deletes_interactive_routes_too(board):
+    sl0 = board.iroute_slis()
+    for x in sl0[:3]:
+        board.iroute(sli=(*x["a"], *x["b"]))
+    n_locked = board.iroute_locked()
+    assert n_locked > 0
+    u = board.unroute()
+    assert u["interactive"] == n_locked and u["locked_kept"] == 0
+    assert board.iroute_locked() == 0
+    assert IR.live_routes(board, board.current_cell_name) == {}
+    assert len(board.iroute_slis()) == len(sl0)
+    board.undo()
+    assert board.iroute_locked() == n_locked

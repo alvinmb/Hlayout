@@ -46,6 +46,16 @@ class IRouteMixin:
         return _ir.route(self, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,
                          on_line=on_line, cancel=cancel, collide=collide)
 
+    def iroute_count(self, cell_name: Optional[str] = None) -> dict:
+        """SLIs left: {"total", "nets", "by_net": {net: n}}."""
+        return _ir.count(self, cell_name=cell_name)
+
+    def iroute_ripup(self, at, cell_name: Optional[str] = None, tol: Optional[float] = None) -> dict:
+        """Rip up the one connection under the point ``at`` (one undo step):
+        a whole interactive route, or any other track from there to the
+        nearest pad or T-junction each way. The SLI comes back."""
+        return _ir.ripup(self, at, cell_name=cell_name, tol=tol)
+
     def iroute_locked(self, cell_name: Optional[str] = None) -> int:
         """How many shapes of locked interactive routes the cell has."""
         return len(_ir.live_locked(self, cell_name or self.current_cell_name))

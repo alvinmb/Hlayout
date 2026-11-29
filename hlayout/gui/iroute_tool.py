@@ -18,7 +18,10 @@ then move parts / shove: routes only / walk),
 F2 hands the connection to Route mode to finish by hand, A turns
 auto-advance on and off (after an accept the next SLI of the same net is
 lit up). With no SLI picked, Shift+click on an SLI routes its whole net
-in one go (one undo step). Everything is done by the Session (iroute_plan / iroute_commit),
+in one go (one undo step). Ctrl+click on a track or route rips up that one
+connection (one undo step; its SLI comes back). The status bar always
+says how many SLIs are left. Edit > Rip Up One Connection opens the tool
+in rip-up mode: a plain click rips up. Everything is done by the Session (iroute_plan / iroute_commit),
 so the preview is exactly what the accept draws.
 
 The canvas only forwards to this tool when draw_mode == "iroute"; App
@@ -54,6 +57,7 @@ class IRouteTool:
         self.app = app
         self.mode = "auto"
         self.collide = "nudge"
+        self.rip_mode = False      # Edit > Rip Up One Connection: a click rips up
         self.auto_advance = True
         self._bound = False
         self._slis = None
@@ -103,12 +107,22 @@ class IRouteTool:
     def deactivate(self):
         self.gen += 1
         self.reset()
+        self.rip_mode = False
         self.canvas.delete("iroute")
 
+    def left(self):
+        """'n SLIs left' for the status bar."""
+        n = len(self.slis())
+        return f"{n} SLI{'' if n == 1 else 's'} left"
+
     def hint(self):
+        if self.rip_mode:
+            return (f"Rip Up One Connection: click a track or route to take that one "
+                    f"connection out (Ctrl+Z puts it back) -- {self.left()}; Esc leaves")
         adv = "on" if self.auto_advance else "off"
         wd = f", width {dbu_to_mm(self.width):g} mm" if self.width else ""
-        return (f"Interactive Route ({self.mode}, {self.collide}{wd}): click an SLI to route it, "
+        return (f"Interactive Route ({self.mode}, {self.collide}{wd}) -- {self.left()}: "
+                f"click an SLI to route it, Ctrl+click a track to rip it up, "
                 f"Shift+click an SLI routes its whole net; Enter/click accepts, Esc rejects; "
                 f"Tab another route, Shift+click a waypoint, W width, M mode, S shove/walk, "
                 f"A auto-advance ({adv}), F2 finish by hand")
@@ -138,7 +152,7 @@ class IRouteTool:
 
     # --- events (forwarded by the canvas) -----------------------------------------
     def motion(self, x, y):
-        if self.busy or self.plan is not None:
+        if self.busy or self.plan is not None or self.rip_mode:
             return
         h = self.nearest(x, y)
         if h is not self.hover:
@@ -151,6 +165,10 @@ class IRouteTool:
     def click(self, e):
         x, y = self.canvas.to_dbu(e.x, e.y)
         shift = bool(e.state & 0x0001)
+        ctrl = bool(e.state & 0x0004)
+        if self.rip_mode or (ctrl and self.plan is None and not self.busy):
+            self.rip_up(x, y)
+            return
         if self.plan is not None and not shift:
             self.accept()
             return
@@ -282,8 +300,25 @@ class IRouteTool:
         push = f", pushed {len(d.get('pushed') or [])} route(s)" if d.get("pushed") else ""
         if d.get("moved"):
             push += f", moved {', '.join(d['moved'])}"
-        self._say(f"{net} routed and locked ({d['locked']} shape(s){push}) -- Ctrl+Z undoes"
-                  + (f"; next SLI of {net} lit -- click it" if nxt else ""))
+        self._say(f"{net} routed and locked ({d['locked']} shape(s){push}) -- {self.left()}; "
+                  "Ctrl+Z undoes" + (f"; next SLI of {net} lit -- click it" if nxt else ""))
+
+    def rip_up(self, x, y):
+        """Ctrl+click (or a click in rip-up mode): take out the one
+        connection under (x, y) -- one undo step; its SLI comes back."""
+        tol = max(50.0, HOVER_PX / max(self.canvas.scale, 1e-9))
+        try:
+            r = self.session.iroute_ripup((x, y), cell_name=self.canvas.cell_name, tol=tol)
+        except LayoutError as ex:
+            self._say(f"Rip up: {ex}")
+            return
+        self.canvas.recalc_sli()
+        self.app.refresh_all()
+        self.draw()
+        what = ("its interactive route" if r["kind"] == "route" else
+                f"{r['removed']} track(s)" + (f", {len(r['vias'])} via(s)" if r.get("vias") else ""))
+        self._say(f"Ripped up one connection of {r.get('net') or 'the net'} ({what}) -- "
+                  f"{self.left()}; Ctrl+Z puts it back")
 
     def route_net(self, net):
         """Shift+click: every SLI of ``net``, one after another, as one undo
@@ -321,7 +356,7 @@ class IRouteTool:
         self.draw()
         self._say(f"{net}: {done} connection(s) routed" +
                   (f", {len(failed)} not ({failed[0]})" if failed else "") +
-                  " -- Ctrl+Z undoes the whole net")
+                  f" -- {self.left()}; Ctrl+Z undoes the whole net")
 
     # --- keys ---------------------------------------------------------------------
     def _again(self):
