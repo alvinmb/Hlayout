@@ -2714,7 +2714,8 @@ class CommandInterpreter:
         """IROUTE [<x,y>] [mode=..] [net=..] [plan=1] | LIST | LOCKED | RELEASE --
         interactive route of one SLI."""
         usage = ("usage: IROUTE [<x,y>] [mode=auto|2layer|xover|jumper] [net=<name>] "
-                 "[collide=nudge|shove|walk] [width=<um>] [via=<x,y;x,y>] [plan=1]"
+                 "[collide=nudge|shove|walk] [width=<um>] [via=<x,y;x,y>] "
+                 "[move=<Q1,net:GND,..>] [fix=<..>] [partway=1] [plan=1]"
                  " | IROUTE COUNT | IROUTE RIPUP <x,y>"
                  " | IROUTE LIST [net=<name>] | IROUTE LOCKED | IROUTE RELEASE")
         args = _join_points(list(args), 0, 1)
@@ -2758,6 +2759,10 @@ class CommandInterpreter:
                     raise CommandError(usage)
             elif eq and k.lower() == "via":
                 kw["waypoints"] = [_parse_point(t) for t in v.split(";") if t.strip()]
+            elif eq and k.lower() in ("move", "fix"):
+                kw[k.lower()] = [t.strip() for t in v.split(",") if t.strip()]
+            elif eq and k.lower() == "partway":
+                kw["partial"] = v.lower() not in ("0", "false", "no")
             elif eq and k.lower() == "plan":
                 plan_only = v.lower() not in ("0", "false", "no")
             elif not eq and at is None and not listing:
@@ -2765,7 +2770,7 @@ class CommandInterpreter:
             else:
                 raise CommandError(usage)
         if listing:
-            for k_ in ("collide", "width", "waypoints"):
+            for k_ in ("collide", "width", "waypoints", "move", "fix", "partial"):
                 kw.pop(k_, None)
             rows = self.session.iroute_slis(net=kw.get("net"))
             if not rows:
@@ -2775,8 +2780,11 @@ class CommandInterpreter:
                 f"({r['b'][0]:.0f},{r['b'][1]:.0f})  {r['length'] / 1000:.2f} mm" for r in rows])
         if at is None and "net" not in kw:
             raise CommandError(usage)
-        fn = self.session.iroute_plan if plan_only else self.session.iroute
-        p = fn(at=at, **kw)
+        if plan_only:
+            kw.pop("partial", None)
+            p = self.session.iroute_plan(at=at, **kw)
+        else:
+            p = self.session.iroute(at=at, **kw)
         sm = p["summary"]
         what = (f"{p['net']}: {sm['length_um'] / 1000:.2f} mm, {sm['bends']} bend(s), "
                 f"{sm['vias']} via(s), {sm['crossovers']} crossover(s), {sm['jumpers']} jumper(s)")
@@ -2785,7 +2793,17 @@ class CommandInterpreter:
         if p.get("moved"):
             what += "; moves " + ", ".join(f"{r} {dx / 1000:+.2f},{dy / 1000:+.2f} mm"
                                            for r, (dx, dy) in p["moved"].items())
+        if p.get("part_way"):
+            if self.view is not None:
+                self.view.recalc_sli()
+            return (f"IROUTE {p['net']}: can't get all the way ({p['reason_full']}); drawn part way, "
+                    f"{p['got_um'] / 1000:.2f} mm, {p['left_um'] / 1000:.2f} mm left as an SLI "
+                    f"({p['drawn']['locked']} shape(s) locked)")
         if not p["ok"]:
+            if p.get("partial"):
+                q = p["partial"]
+                return (f"IROUTE {p['net']}: not routed ({p['mode']}) -- {p['reason']}; it can get "
+                        f"{q['got_um'] / 1000:.2f} mm part way (partway=1 draws that)")
             return f"IROUTE {p['net']}: not routed ({p['mode']}) -- {p['reason']}"
         if plan_only:
             return f"IROUTE plan ({p['mode']}, cost {p['cost']:g}, {p['time_s']:.2f} s): {what}"
@@ -3008,6 +3026,8 @@ class CommandInterpreter:
         r = self.session.fan_out_die_bonds(**kw)
         out = f"FANOUT: {r['fingers']} fingers + bonds on layer {r['layer']} (" + ", ".join(
             f"{d} {len(p)}" for d, p in r["dies"].items()) + ")"
+        if r.get("orphans_removed"):
+            out += f"; {r['orphans_removed']} orphan finger(s) with no bond removed"
         if r["skipped"]:
             out += "; skipped " + "; ".join(f"{p}: {w}" for p, w in r["skipped"].items())
         if r["overlaps"]:

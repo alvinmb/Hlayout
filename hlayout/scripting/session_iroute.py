@@ -17,21 +17,25 @@ class IRouteMixin:
     def iroute_plan(self, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
                     cell_name: Optional[str] = None, on_line=None, cancel=None,
                     collide: str = "nudge", width: Optional[float] = None, avoid=None,
-                    waypoints=None) -> dict:
+                    waypoints=None, move=None, fix=None, partial: bool = True) -> dict:
         """Route one SLI without drawing it: the SLI nearest the point ``at``,
         the one with ends ``sli`` = (x0, y0, x1, y1), or the shortest of
         ``net``. ``mode``: auto | 2layer | xover | jumper. ``collide``: nudge
         (push other nets' interactive routes aside when walking round fails,
         then move unlocked parts), shove (routes only) or walk. ``width`` (DBU) the track width; ``avoid`` earlier plans'
         previews to keep off (an alternative route); ``waypoints`` [(x, y)]
-        to pass through in order. Returns the plan ("pushed": the nets it
-        moves):
+        to pass through in order. ``move`` / ``fix``: parts ("Q8") and
+        interactive routes ("net:GND") the user lets move / holds still --
+        with anything in ``move`` only those may move. ``partial``: when it
+        can't get all the way, "partial" is a plan that gets as far as it
+        can (commit it to route part way). Returns the plan ("pushed": the
+        nets it moves):
         "ok", "net", "a", "b", "mode", "preview" (what would be drawn, world
         DBU), "summary" (length, bends, vias, crossovers, jumpers), "cost",
         "reason" (why not, when it failed), "time_s"."""
         return _ir.plan(self, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,
                         on_line=on_line, cancel=cancel, collide=collide, width=width,
-                        avoid=avoid, waypoints=waypoints)
+                        avoid=avoid, waypoints=waypoints, move=move, fix=fix, partial=partial)
 
     def iroute_commit(self, plan: dict) -> dict:
         """Draw an iroute_plan() result (one undo step) and lock it, so
@@ -40,11 +44,14 @@ class IRouteMixin:
 
     def iroute(self, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
                cell_name: Optional[str] = None, on_line=None, cancel=None,
-               collide: str = "nudge") -> dict:
+               collide: str = "nudge", width=None, waypoints=None, move=None, fix=None,
+               partial: bool = False) -> dict:
         """iroute_plan() and, when it routed, iroute_commit(): the plan plus
-        "drawn" (None when nothing was drawn)."""
+        "drawn" (None when nothing was drawn). ``partial``: draw part way
+        when it can't get all the way ("part_way": True)."""
         return _ir.route(self, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,
-                         on_line=on_line, cancel=cancel, collide=collide)
+                         on_line=on_line, cancel=cancel, collide=collide, width=width,
+                         waypoints=waypoints, move=move, fix=fix, partial=partial)
 
     def iroute_count(self, cell_name: Optional[str] = None) -> dict:
         """SLIs left: {"total", "nets", "by_net": {net: n}}."""

@@ -586,7 +586,7 @@ class LayoutCanvas(tk.Canvas):
             "pan": "Pan: drag to move the view (Ctrl+arrows step it; middle/right-drag "
                    "pans in any tool) -- Esc or another tool to stop",
             "rect": "Rectangle: click first corner, then the opposite corner",
-            "poly": "Polygon: click each vertex, double-click/Enter to finish (Esc cancels, Backspace/Undo drops the last point)",
+            "poly": "Polygon: click each vertex, double-click/Enter to finish (Esc cancels, Backspace/Undo drops the last point); a square edge shows the guide line through the first vertex -- stop on its ring to close square",
             "path": "Path: click each point, double-click/Enter to finish (Esc cancels, Backspace/Undo drops the last point)",
             "text": "Text: click the insertion point, then fill in the text",
             "sref": "Cell instance: click the placement point, then choose the cell "
@@ -1171,8 +1171,78 @@ class LayoutCanvas(tk.Canvas):
         if (self.ortho_enabled and self.draw_mode in ("poly", "path", "route")
                 and self._pending_points):
             x0, y0 = self._pending_points[-1]
-            return self._constrain_to_ortho(x0, y0, x, y)
+            return self._close_magnet(self._constrain_to_ortho(x0, y0, x, y))
+        if self.draw_mode == "poly" and self._pending_points:
+            return self._close_magnet(self._snap(x, y))
         return self._snap(x, y)
+
+    #: Screen pixels within which a polygon's horizontal / vertical edge
+    #: snaps onto the closing guide (see _close_guide()).
+    CLOSE_GUIDE_PX = 8
+
+    def _close_guide(self, pt):
+        """Polygon drawing, from the second point on: when the edge being
+        drawn (last point -> ``pt``) is horizontal, the vertical through
+        the first vertex is where it should stop so the polygon closes
+        with a vertical edge (and the horizontal through it for a
+        vertical edge). Returns (axis, guide, corner): axis "x" (a
+        vertical guide at x = guide) or "y", and the corner point on the
+        guide -- or None."""
+        if self.draw_mode != "poly" or len(self._pending_points) < 2:
+            return None
+        (fx, fy), (lx, ly) = self._pending_points[0], self._pending_points[-1]
+        px, py = pt
+        if py == ly and px != lx and fx != lx:
+            return ("x", fx, (fx, ly))
+        if px == lx and py != ly and fy != ly:
+            return ("y", fy, (lx, fy))
+        return None
+
+    def _close_magnet(self, pt):
+        """The point ``pt`` pulled onto the closing guide when it is within
+        CLOSE_GUIDE_PX of it (see _close_guide())."""
+        g = self._close_guide(pt)
+        if g is None:
+            return pt
+        axis, guide, corner = g
+        tol = self.CLOSE_GUIDE_PX / max(self.scale, 1e-9)
+        if abs((pt[0] if axis == "x" else pt[1]) - guide) <= tol:
+            return (int(round(corner[0])), int(round(corner[1])))
+        return pt
+
+    def _draw_close_guide(self, mouse_x, mouse_y):
+        """The closing guide while drawing a polygon: a dashed line through
+        the first vertex across the view, square to the edge being drawn,
+        and a ring on the corner where that edge should stop -- green
+        when the cursor is on it (click there, then the closing edge is
+        square)."""
+        g = self._close_guide((mouse_x, mouse_y))
+        was_on = getattr(self, "_close_guide_on", False)
+        self._close_guide_on = False
+        if g is None:
+            if was_on:
+                self.on_mode_status(self._mode_hint())
+            return
+        axis, guide, corner = g
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        gx, gy = self.to_px(guide if axis == "x" else 0, guide if axis == "y" else 0)
+        fx, fy = self.to_px(*self._pending_points[0])
+        cx, cy = self.to_px(*corner)
+        on = (round(mouse_x), round(mouse_y)) == (round(corner[0]), round(corner[1]))
+        col = "#30ff60" if on else "#ffa040"
+        if axis == "x":
+            self.create_line(gx, 0, gx, h, fill=col, dash=(6, 4), tags="preview")
+        else:
+            self.create_line(0, gy, w, gy, fill=col, dash=(6, 4), tags="preview")
+        self.create_line(fx, fy, cx, cy, fill=col, width=2, arrow=tk.LAST, tags="preview")
+        r = 6
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=2, tags="preview")
+        self._close_guide_on = on
+        if on and not was_on:
+            self.on_mode_status("Polygon: on the closing line -- click here, then double-click/"
+                                "Enter closes it square")
+        elif was_on and not on:
+            self.on_mode_status(self._mode_hint())
 
     # --- mouse handlers -----------------------------------------------
     def _pan_start_evt(self, e):
@@ -1504,10 +1574,15 @@ class LayoutCanvas(tk.Canvas):
         # _on_drag_motion (if any) pushes exactly one undo checkpoint.
         self._drag_checkpointed = False
         self._die_attached = []
+        self._bond_attached = []
         # Priority: a vertex under the cursor wins over an edge, which
         # wins over the whole-shape/sref pick — matches "click the edge
         # moves the edge, click the vertex moves the vertex" behaviour.
+        # Not on a wire bond: dragging its end point alone would pull it
+        # off its finger or die pad (see _bond_pick()).
         vhit = self._hit_test_vertex(e.x, e.y)
+        if vhit and self._is_bond(vhit[0]):
+            vhit = None
         if vhit:
             shape, idx = vhit
             self.selected = ("vertex", shape, idx)
@@ -1520,6 +1595,8 @@ class LayoutCanvas(tk.Canvas):
             return
 
         ehit = self._hit_test_edge(e.x, e.y)
+        if ehit and self._is_bond(ehit[0]):
+            ehit = None
         if ehit:
             shape, i, j = ehit
             self.selected = ("edge", shape, (i, j))
@@ -1551,6 +1628,7 @@ class LayoutCanvas(tk.Canvas):
             return
 
         kind, shape = self._item_to_shape[item]
+        kind, shape = self._bond_pick(kind, shape)
         self._marquee_start_mouse = None
 
         if kind == "sref_label":
@@ -1597,6 +1675,9 @@ class LayoutCanvas(tk.Canvas):
         if kind == "sref":
             # a bare die drags its wire bonds and bond fingers with it
             self._die_attached = self._fanout_of([shape])
+        elif kind == "shape":
+            # a bond finger drags the ends of its bonds, a bond its discs
+            self._bond_attached = self._bond_attachments(shape)
         self.redraw()
 
     def _fanout_of(self, refs):
@@ -1789,6 +1870,7 @@ class LayoutCanvas(tk.Canvas):
             _apply_translate(shape, self._drag_snapshot, dx, dy)
             for a, snap in self._die_attached:
                 _apply_translate(a, snap, dx, dy)
+            _apply_attachments(getattr(self, "_bond_attached", None), dx, dy)
         # The data model update above is immediate and synchronous; only
         # the (expensive) visual redraw is coalesced -- see
         # _schedule_redraw(). _on_release() below still forces one last
@@ -2511,18 +2593,40 @@ class LayoutCanvas(tk.Canvas):
         _on_drag_motion() applies) is automatically orthogonal -- no
         separate constraint needed here. Returns True if something
         moved, False if nothing is selected or the current tool isn't
-        Select."""
+        Select.
+
+        Wire-bond items move as a bond, not as loose copper: a selected
+        bond finger / jumper land takes the wires ending on it (Move Bond
+        Finger), a bond-end disc moves that end of its bond (Move Wire
+        Bond, the span checked against the bond rules) and a bond wire
+        takes both its discs. In Edit > Move Wire Bond / Move Bond Finger,
+        once the end or finger is picked, each press steps it one grid
+        unit (the pick follows, so keep pressing)."""
+        if self.draw_mode in ("move_bond", "move_finger"):
+            return self._nudge_tool_grab(ddx, ddy)
         if self.draw_mode != "select":
             return False
+        if not self.selected_multi and self.selected is not None \
+                and self.selected[0] == "shape":
+            done = self._nudge_bond_item(self.selected[1], ddx, ddy)
+            if done is not None:
+                return done
         if self.selected_multi:
+            # a die in the group takes its wire bonds and fingers, as a drag does
+            in_group = {id(s_) for _k, s_ in self.selected_multi}
+            carried = [(a, snap) for a, snap in self._fanout_of(
+                [s_ for k, s_ in self.selected_multi if k == "sref"]) if id(a) not in in_group]
             self.checkpoint()
             for kind, shape in self.selected_multi:
                 _apply_translate(shape, _geom_snapshot(kind, shape), ddx, ddy)
+            for a, snap in carried:
+                _apply_translate(a, snap, ddx, ddy)
             self._after_edit()
             return True
         if self.selected is None:
             return False
         kind = self.selected[0]
+        carried = self._fanout_of([self.selected[1]]) if kind == "sref" else []
         self.checkpoint()
         if kind == "sref_label":
             _, ref = self.selected
@@ -2571,7 +2675,220 @@ class LayoutCanvas(tk.Canvas):
         else:
             _, shape = self.selected
             _apply_translate(shape, _geom_snapshot(kind, shape), ddx, ddy)
+            for a, snap in carried:         # a bare die's bonds and fingers
+                _apply_translate(a, snap, ddx, ddy)
         self._after_edit()
+        return True
+
+    def _is_bond(self, shape) -> bool:
+        """A wire bond's wire: a two-point Path on the bond layer."""
+        blay = self._bond_layer_no()
+        return (blay is not None and isinstance(shape, Path) and shape.layer == blay
+                and len(shape.points) == 2)
+
+    def _bond_pick(self, kind, shape):
+        """A click on a bond's end disc picks what the bond lands on: the
+        bond finger under it (it moves with its bonds), else the die whose
+        pad it sits on -- so a drag or arrow there never pulls one bond
+        end off on its own. A disc on bare substrate stays picked (it moves
+        its bond end)."""
+        blay = self._bond_layer_no()
+        if kind != "shape" or blay is None or shape.layer != blay or self._is_bond(shape):
+            return kind, shape
+        cell = self.library.cells.get(self.cell_name)
+        if cell is None:
+            return kind, shape
+        x0, y0, x1, y1 = shape.bbox()
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        try:
+            from ..io.techfile import load_route_rules
+            rr = load_route_rules(self.library)
+            route = {int(rr.get("layer_a", -1)), int(rr.get("layer_b", -1))}
+        except Exception:
+            route = set()
+        best = None
+        for f in cell.shapes:
+            if f.layer in route and isinstance(f, (Rectangle, Polygon)) \
+                    and not getattr(f, "pin", ""):
+                b = f.bbox()
+                if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
+                    a = (b[2] - b[0]) * (b[3] - b[1])
+                    if best is None or a < best[0]:
+                        best = (a, f)
+        if best is not None:
+            return "shape", best[1]
+        for r in cell.srefs:
+            if not r.label:
+                continue
+            try:
+                b = self.library.cell_bbox(r.cell_name)
+                pts = [sref_transform(r)(p) for p in ((b[0], b[1]), (b[2], b[3]))]
+            except Exception:
+                continue
+            if min(p[0] for p in pts) <= cx <= max(p[0] for p in pts) and \
+                    min(p[1] for p in pts) <= cy <= max(p[1] for p in pts):
+                a = abs((pts[1][0] - pts[0][0]) * (pts[1][1] - pts[0][1]))
+                if best is None or a < best[0]:
+                    best = (a, r)
+        if best is not None:
+            return "sref", best[1]
+        return kind, shape
+
+    def _bond_attachments(self, shape) -> list:
+        """What a dragged wire-bond item carries, in _apply_attachments()
+        form: a bond finger the ends of the bonds on it and their discs; a
+        bond wire its two discs; a disc its bond's end. [] for anything
+        else."""
+        blay = self._bond_layer_no()
+        cell = self.library.cells.get(self.cell_name)
+        if blay is None or cell is None or not hasattr(shape, "points"):
+            return []
+        bonds = [b for b in cell.shapes if self._is_bond(b) and b is not shape]
+        discs = [d for d in cell.shapes if d.layer == blay and not self._is_bond(d)
+                 and d is not shape]
+
+        def disc_at(p):
+            for d in discs:
+                b = d.bbox()
+                if abs((b[0] + b[2]) / 2.0 - p[0]) <= 2 and abs((b[1] + b[3]) / 2.0 - p[1]) <= 2:
+                    return d
+            return None
+        out = []
+        if self._is_bond(shape):
+            for p in shape.points:
+                d = disc_at(p)
+                if d is not None:
+                    out.append(("shape", d, _geom_snapshot("shape", d), None))
+            return out
+        x0, y0, x1, y1 = shape.bbox()
+        if shape.layer == blay:                       # a disc: its bond's end
+            c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+            for b in bonds:
+                for k, p in enumerate(b.points):
+                    if abs(p[0] - c[0]) <= 2 and abs(p[1] - c[1]) <= 2:
+                        out.append(("end", b, list(b.points), k))
+            return out
+        if getattr(shape, "pin", "") or not isinstance(shape, (Rectangle, Polygon)):
+            return []
+        for b in bonds:                               # a finger: its bonds' ends
+            for k, p in enumerate(b.points):
+                if x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1:
+                    out.append(("end", b, list(b.points), k))
+                    d = disc_at(p)
+                    if d is not None:
+                        out.append(("shape", d, _geom_snapshot("shape", d), None))
+        return out
+
+    def _bond_session(self):
+        hooks = getattr(self, "hybrid_hooks", None)
+        return None if hooks is None else hooks.session
+
+    def _bond_layer_no(self):
+        try:
+            lay = int(load_bond_rules(self.library)["layer"])
+        except Exception:
+            return None
+        return lay if lay >= 0 else None
+
+    def _nudge_failed(self, what, err):
+        self.on_mode_status(f"{what}: {err}")
+        return False
+
+    def _nudge_tool_grab(self, ddx, ddy):
+        """Arrow keys in Move Wire Bond / Move Bond Finger: step the picked
+        bond end / finger one grid unit and keep it picked."""
+        from ..core.errors import LayoutError
+        session = self._bond_session()
+        if session is None:
+            return False
+        what = "Move Wire Bond" if self.draw_mode == "move_bond" else "Move Bond Finger"
+        if not self._pending_points:
+            self.on_mode_status(f"{what}: click the {'bond end' if self.draw_mode == 'move_bond' else 'bond finger'} "
+                                f"first -- then the arrow keys step it one grid unit")
+            return False
+        grab = self._pending_points[0]
+        try:
+            if self.draw_mode == "move_bond":
+                found = self._find_bond_to_move(grab)
+                if found is None:
+                    return self._nudge_failed(what, "no wire bond there")
+                _fixed, end = found
+                to = (end[0] + ddx, end[1] + ddy)
+                _f, new_end = session.move_wire_bond(end, to, cell_name=self.cell_name)
+                self._pending_points = [tuple(new_end)]
+                msg = f"bond end at {tuple(new_end)}"
+            else:
+                pad = self.hybrid_hooks.finger_at(grab)
+                if pad is None:
+                    return self._nudge_failed(what, "no bond finger there")
+                x0, y0, x1, y1 = pad.bbox()
+                c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+                to = (c[0] + ddx, c[1] + ddy)
+                r = session.move_bond_finger(c, to, cell_name=self.cell_name,
+                                             tol=self.hybrid_hooks._tol())
+                self._pending_points = [to]
+                msg = f"finger {r['pad']} at {r['to']}"
+                if r["warnings"]:
+                    msg += " -- " + "; ".join(r["warnings"])
+                if not r["on_trace"]:
+                    msg += " -- now off its trace: reroute the net"
+        except LayoutError as e:
+            return self._nudge_failed(what, e)
+        self._after_edit()
+        self.on_mode_status(f"{what}: {msg} -- arrows step again, click to drop it, Esc stops")
+        return True
+
+    def _nudge_bond_item(self, shape, ddx, ddy):
+        """Arrow nudge of a selected wire-bond item (see nudge_selected()):
+        True / False when it was one, None when it is ordinary copper."""
+        from ..core.errors import LayoutError
+        session = self._bond_session()
+        cell = self.library.cells.get(self.cell_name)
+        if session is None or cell is None:
+            return None
+        blay = self._bond_layer_no()
+        bonds = [] if blay is None else [
+            sh for sh in cell.shapes
+            if isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2]
+        if not bonds:
+            return None
+        try:
+            if shape.layer == blay and isinstance(shape, Path) and len(shape.points) == 2:
+                # the whole bond: the wire and both its discs
+                (ax, ay), (bx, by) = shape.points
+                found = session.find_wire_bond(((ax + bx) / 2.0, (ay + by) / 2.0),
+                                               cell_name=self.cell_name)
+                balls = found[1] if found is not None and found[0] is shape else []
+                self.checkpoint()
+                for sh in [shape, *balls]:
+                    _apply_translate(sh, _geom_snapshot("shape", sh), ddx, ddy)
+                self._after_edit()
+                return True
+            x0, y0, x1, y1 = shape.bbox()
+            c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+            if shape.layer == blay:
+                # a bond-end disc: that end of its bond moves
+                session.move_wire_bond(c, (c[0] + ddx, c[1] + ddy), cell_name=self.cell_name)
+                self._after_edit()
+                return True
+            on_it = any(x0 - 1 <= ex <= x1 + 1 and y0 - 1 <= ey <= y1 + 1
+                        for sh in bonds for ex, ey in sh.points)
+            if not on_it or not isinstance(shape, Rectangle):
+                return None
+            pad, _pid = session._hybrid_pad_at(cell, c, 0.0)
+            if pad is not shape:
+                return None
+            # a bond finger / jumper land: its wires follow
+            r = session.move_bond_finger(c, (c[0] + ddx, c[1] + ddy), cell_name=self.cell_name)
+        except LayoutError as e:
+            return self._nudge_failed("Move", e)
+        self._after_edit()
+        msg = f"finger {r['pad']} at {r['to']}"
+        if r["warnings"]:
+            msg += " -- " + "; ".join(r["warnings"])
+        if not r["on_trace"]:
+            msg += " -- now off its trace: reroute the net"
+        self.on_mode_status(msg)
         return True
 
     def copy_selected(self, dx, dy):
@@ -2700,6 +3017,8 @@ class LayoutCanvas(tk.Canvas):
                 px, py = self.to_px(*p)
                 self.create_oval(px - 2, py - 2, px + 2, py + 2, fill="#00d0ff",
                                   outline="", tags="preview")
+            if self.draw_mode == "poly":
+                self._draw_close_guide(mouse_x, mouse_y)
 
     def _format_distance(self, x0, y0, x1, y1):
         dx, dy = x1 - x0, y1 - y0
@@ -3086,9 +3405,12 @@ class LayoutCanvas(tk.Canvas):
             self.iroute_tool.draw()
 
     # --- Straight-line interconnects (Auto Place) ----------------------------
-    #: net class -> SLI colour; a connection longer than SLI_LONG_UM is red
-    SLI_COLORS = {"signal": "#ffe14d", "power": "#ff8a65", "ground": "#64b5f6"}
+    #: net class -> SLI colour (signal white, so it never reads as a wire
+    #: bond); a connection longer than SLI_LONG_UM is red
+    SLI_COLORS = {"signal": "#ffffff", "power": "#ff8a65", "ground": "#64b5f6"}
     SLI_LONG_COLOR = "#ff3b30"
+    #: line width (px) for power / ground and long SLIs; signal SLIs are 1 px
+    SLI_THICK_PX = 3
     SLI_LONG_UM = 15000
     #: View > Straight-Line Interconnects; App sets sli_provider (a callable
     #: returning Session.sli()'s dict) and the tick-box state below
@@ -3189,12 +3511,13 @@ class LayoutCanvas(tk.Canvas):
             cls = self.sli_class(n["net"])
             if cls != "signal" and not self.sli_show_power:
                 continue
-            col = self.SLI_COLORS.get(cls, "#ffe14d")
+            col = self.SLI_COLORS.get(cls, "#ffffff")
             for (x0, y0, x1, y1) in n["segments"]:
                 long_ = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 > self.SLI_LONG_UM
                 p0, p1 = self.to_px(x0, y0), self.to_px(x1, y1)
                 self.create_line(p0[0], p0[1], p1[0], p1[1], fill=self.SLI_LONG_COLOR if long_ else col,
-                                 width=1, dash=(4, 3) if long_ else None, tags=tag)
+                                 width=self.SLI_THICK_PX if (long_ or cls != "signal") else 1,
+                                 dash=(4, 3) if long_ else None, tags=tag)
         if focus is not None:
             fc, r = self.SLI_FOCUS_COLOR, self.SLI_FOCUS_RING_PX
             for n in data.get("nets", []):

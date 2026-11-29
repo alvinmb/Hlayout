@@ -21,7 +21,17 @@ lit up). With no SLI picked, Shift+click on an SLI routes its whole net
 in one go (one undo step). Ctrl+click on a track or route rips up that one
 connection (one undo step; its SLI comes back). The status bar always
 says how many SLIs are left. Edit > Rip Up One Connection opens the tool
-in rip-up mode: a plain click rips up. Everything is done by the Session (iroute_plan / iroute_commit),
+in rip-up mode: a plain click rips up.
+
+Directing what moves: with an SLI picked, Alt+click a part or an
+interactive route to mark it movable (green), then fixed (red), then
+unmarked; C clears the marks. With anything marked movable only those may
+move (shove pushes only those routes, nudge moves only those parts);
+fixed ones never move. Each change routes the pick again.
+
+Part way: when the pick can't get all the way, the preview shows how far
+it can get (its loose end ringed) and Enter / a click accepts that much;
+the rest stays an SLI. Everything is done by the Session (iroute_plan / iroute_commit),
 so the preview is exactly what the accept draws.
 
 The canvas only forwards to this tool when draw_mode == "iroute"; App
@@ -41,6 +51,9 @@ COND2_COLOR = "#00e5ff"
 JUMPER_COLOR = "#ff4081"
 HOVER_COLOR = "#ffffff"
 MOVE_COLOR = "#b388ff"
+MOVABLE_COLOR = "#00e676"
+FIXED_COLOR = "#ff1744"
+ALT_MASK = 0x20008       # Alt: 0x20000 on Windows, Mod1 0x0008 on X11
 
 
 def _pt_seg(px, py, ax, ay, bx, by):
@@ -84,9 +97,15 @@ class IRouteTool:
         self.alt_i = 0
         self.waypoints = []        # points the route must pass through
         self.width = None          # track width (DBU); None = the net's
+        self.movable = set()       # ("part", ref) / ("route", id) the user lets move
+        self.fixed = set()         # ... and holds still
+        self.partial = False       # the preview only goes part way
 
     def _say(self, msg):
         self.canvas.on_mode_status(msg)
+        sync = getattr(self.app, "_sync_iroute_bar", None)
+        if sync is not None:
+            sync()
 
     def activate(self):
         c = self.canvas
@@ -97,6 +116,7 @@ class IRouteTool:
                             ("<s>", self.cycle_collide), ("<S>", self.cycle_collide),
                             ("<a>", self.toggle_advance), ("<A>", self.toggle_advance),
                             ("<w>", self.ask_width), ("<W>", self.ask_width),
+                            ("<c>", self.clear_marks), ("<C>", self.clear_marks),
                             ("<Tab>", self.next_alt), ("<Shift-Tab>", self.prev_alt),
                             ("<ISO_Left_Tab>", self.prev_alt),
                             ("<BackSpace>", self.drop_waypoint), ("<F2>", self.hand_off)):
@@ -121,8 +141,13 @@ class IRouteTool:
                     f"connection out (Ctrl+Z puts it back) -- {self.left()}; Esc leaves")
         adv = "on" if self.auto_advance else "off"
         wd = f", width {dbu_to_mm(self.width):g} mm" if self.width else ""
-        return (f"Interactive Route ({self.mode}, {self.collide}{wd}) -- {self.left()}: "
+        marks = ""
+        if self.movable or self.fixed:
+            marks = (f"; may move: {self._names(self.movable) or 'nothing'}"
+                     f"; fixed: {self._names(self.fixed) or 'nothing'}")
+        return (f"Interactive Route ({self.mode}, {self.collide}{wd}{marks}) -- {self.left()}: "
                 f"click an SLI to route it, Ctrl+click a track to rip it up, "
+                f"Alt+click a part or route to let it move / hold it (C clears), "
                 f"Shift+click an SLI routes its whole net; Enter/click accepts, Esc rejects; "
                 f"Tab another route, Shift+click a waypoint, W width, M mode, S shove/walk, "
                 f"A auto-advance ({adv}), F2 finish by hand")
@@ -166,6 +191,10 @@ class IRouteTool:
         x, y = self.canvas.to_dbu(e.x, e.y)
         shift = bool(e.state & 0x0001)
         ctrl = bool(e.state & 0x0004)
+        alt = bool(e.state & ALT_MASK)
+        if alt and not self.rip_mode:
+            self.mark(x, y)
+            return
         if self.rip_mode or (ctrl and self.plan is None and not self.busy):
             self.rip_up(x, y)
             return
@@ -203,6 +232,7 @@ class IRouteTool:
         gen = self.gen
         if s is not self.picked:
             self.waypoints = []
+            self.movable, self.fixed = set(), set()
         if not alt:
             self.alts, self.alt_i = [], 0
             self.plan = None
@@ -216,6 +246,7 @@ class IRouteTool:
         session, cell = self.session, self.canvas.cell_name
         kw = {"mode": self.mode, "collide": self.collide, "cell_name": cell, "width": self.width,
               "waypoints": list(self.waypoints) or None,
+              "move": sorted(self.movable) or None, "fix": sorted(self.fixed) or None,
               "avoid": [a["preview"] for a in self.alts] if alt else None}
 
         def work():
@@ -238,6 +269,17 @@ class IRouteTool:
             self.draw()
             return
         p = box["p"]
+        self.partial = False
+        if not p["ok"] and p.get("partial") and not alt:
+            q = p["partial"]
+            self.plan, self.partial = q, True
+            self.alts, self.alt_i = [q], 0
+            self.draw()
+            self._say(f"{p['net']}: can't get all the way ({p['reason']}). Part way: "
+                      f"{q['got_um'] / 1000:.2f} of {(q['got_um'] + q['left_um']) / 1000:.2f} mm, "
+                      f"loose end ringed -- Enter/click accepts it part way, Esc rejects; "
+                      f"Alt+click parts/routes to let them move")
+            return
         if not p["ok"]:
             if alt and self.alts:
                 self.draw()
@@ -285,7 +327,9 @@ class IRouteTool:
             self._say(f"Interactive Route: {ex}")
             return
         net = p["net"]
-        self.plan, self.picked = None, None
+        part_way = self.partial
+        self.plan, self.picked, self.partial = None, None, False
+        self.movable, self.fixed = set(), set()
         c.recalc_sli()
         self.app.refresh_all()
         nxt = None
@@ -300,7 +344,8 @@ class IRouteTool:
         push = f", pushed {len(d.get('pushed') or [])} route(s)" if d.get("pushed") else ""
         if d.get("moved"):
             push += f", moved {', '.join(d['moved'])}"
-        self._say(f"{net} routed and locked ({d['locked']} shape(s){push}) -- {self.left()}; "
+        self._say(f"{net} routed{' part way' if part_way else ''} and locked "
+                  f"({d['locked']} shape(s){push}) -- {self.left()}; "
                   "Ctrl+Z undoes" + (f"; next SLI of {net} lit -- click it" if nxt else ""))
 
     def rip_up(self, x, y):
@@ -372,6 +417,57 @@ class IRouteTool:
     def cycle_collide(self):
         self.collide = COLLIDE[(COLLIDE.index(self.collide) + 1) % len(COLLIDE)]
         self._again()
+
+    def _names(self, items):
+        out = []
+        routes = None
+        for kind, ident in sorted(items):
+            if kind == "part":
+                out.append(ident)
+            else:
+                if routes is None:
+                    from ..scripting.iroute import live_routes
+                    routes = live_routes(self.session, self.canvas.cell_name)
+                out.append(f"route {routes[ident]['net']}" if ident in routes else "route")
+        return ", ".join(out)
+
+    def mark(self, x, y):
+        """Alt+click: a part or an interactive route goes movable -> fixed
+        -> unmarked; the pick is routed again with the new say."""
+        from ..scripting.iroute import item_at
+        tol = max(50.0, HOVER_PX / max(self.canvas.scale, 1e-9))
+        it = item_at(self.session, (x, y), cell_name=self.canvas.cell_name, tol=tol)
+        if it is None:
+            self._say("Alt+click on a part or an interactive route to let it move or hold it")
+            return
+        kind, ident, label = it
+        if kind == "track":
+            self._say("That track isn't an interactive route -- only parts and interactive "
+                      "routes can be moved (Ctrl+click rips it up)")
+            return
+        key = (kind, ident)
+        if key in self.movable:
+            self.movable.discard(key)
+            self.fixed.add(key)
+            state = "fixed"
+        elif key in self.fixed:
+            self.fixed.discard(key)
+            state = "unmarked"
+        else:
+            self.movable.add(key)
+            state = "may move"
+        self.draw()
+        if self.picked is not None and not self.busy:
+            self.start(self.picked)
+        self._say(f"{'Route ' + label if kind == 'route' else label}: {state} -- " + self.hint())
+
+    def clear_marks(self):
+        self.movable, self.fixed = set(), set()
+        self.draw()
+        if self.picked is not None and not self.busy:
+            self.start(self.picked)
+        else:
+            self._say(self.hint())
 
     def next_alt(self):
         """Tab: the next route found for the pick, or look for a new one."""
@@ -453,6 +549,13 @@ class IRouteTool:
             a, b = c.to_px(*self.hover["a"]), c.to_px(*self.hover["b"])
             c.create_line(*a, *b, fill=HOVER_COLOR, width=4 if not self.busy else 2,
                           dash=(6, 3) if self.busy else None, tags="iroute")
+        if self.movable or self.fixed:
+            from ..scripting.iroute import item_boxes
+            for keys, col in ((self.movable, MOVABLE_COLOR), (self.fixed, FIXED_COLOR)):
+                for _k, _i, bb in item_boxes(self.session, keys, cell_name=c.cell_name):
+                    x0, y0 = c.to_px(bb[0], bb[1])
+                    x1, y1 = c.to_px(bb[2], bb[3])
+                    c.create_rectangle(x0, y0, x1, y1, outline=col, width=2, tags="iroute")
         for (wx, wy) in self.waypoints:
             x, y = c.to_px(wx, wy)
             c.create_polygon(x, y - 6, x + 6, y, x, y + 6, x - 6, y, outline=HOVER_COLOR,
@@ -460,6 +563,10 @@ class IRouteTool:
         p = self.plan
         if p is None:
             return
+        if self.partial and p.get("stop"):
+            x, y = c.to_px(*p["stop"])
+            c.create_oval(x - 9, y - 9, x + 9, y + 9, outline=FIXED_COLOR, width=2,
+                          dash=(3, 2), tags="iroute")
         la, lb = self.session._route_layers()
         for q in p["preview"]:
             dash = (5, 3) if q.get("pushed") else None

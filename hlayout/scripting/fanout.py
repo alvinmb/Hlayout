@@ -244,6 +244,12 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
                                max(p[0] for p in pts), max(p[1] for p in pts))))
 
     with session._batch():
+        # bond fingers whose bond is gone (it was moved off, re-landed or
+        # deleted) and that nothing else touches: taken off, so a re-fan
+        # leaves no orphans round these dies
+        near = [r for r, _p in dies]
+        report["orphans_removed"] = remove_orphan_fingers(
+            session, name, near_refs=near, reach=hi + fl, max_area=4 * fw * fl)
         for r, pads in dies:
             f = _xf(r)
             body = _body_bbox(lib, r.cell_name, skip_layers={blay}) or (-500, -500, 500, 500)
@@ -305,6 +311,84 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
             report["fingers"] += len(made)
     session._notify()
     return report
+
+
+def orphan_fingers(session, cell_name: str, near_refs=None, reach: Optional[float] = None,
+                   max_area: Optional[float] = None) -> list:
+    """Bond fingers with no wire bond: unpinned rectangles on a routing
+    conductor, finger-sized (at most ``max_area``, default four default
+    fingers), with no bond end on them and no other copper touching them
+    -- what is left when a finger's bond has been moved off, re-landed or
+    deleted. With ``near_refs`` (instances) only those within ``reach``
+    um of one of them (default the bond rules' max length plus a finger
+    length). Returns the shapes."""
+    from shapely.geometry import LineString, box
+    from ..io.techfile import load_bond_rules
+    lib = session.library
+    cell = lib.cells.get(cell_name)
+    if cell is None:
+        return []
+    br = load_bond_rules(lib)
+    blay = int(br.get("layer", -1))
+    try:
+        route = set(session._route_layers())
+    except LayoutError:
+        return []
+    if max_area is None:
+        max_area = 4 * DEFAULTS["finger_w"] * DEFAULTS["finger_l"]
+    if reach is None:
+        reach = float(br.get("max_length", 2500)) + DEFAULTS["finger_l"]
+    ends = [p for sh in cell.shapes if isinstance(sh, Path) and sh.layer == blay
+            and len(sh.points) == 2 for p in sh.points]
+    zones = None
+    if near_refs is not None:
+        zones = []
+        for r in near_refs:
+            b = lib.cell_bbox(r.cell_name)
+            if b:
+                f = _xf(r)
+                pts = [f((b[0], b[1])), f((b[2], b[3])), f((b[0], b[3])), f((b[2], b[1]))]
+                zones.append((min(p[0] for p in pts) - reach, min(p[1] for p in pts) - reach,
+                              max(p[0] for p in pts) + reach, max(p[1] for p in pts) + reach))
+    copper = [sh for sh in cell.shapes if sh.layer in route]
+    out = []
+    for sh in copper:
+        if not isinstance(sh, Rectangle) or getattr(sh, "pin", ""):
+            continue
+        x0, y0, x1, y1 = sh.bbox()
+        if (x1 - x0) * (y1 - y0) > max_area:
+            continue
+        if zones is not None and not any(z[0] <= x0 and x1 <= z[2] and z[1] <= y0 and y1 <= z[3]
+                                         for z in zones):
+            continue
+        if any(x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1 for p in ends):
+            continue
+        g = box(x0, y0, x1, y1)
+        touched = False
+        for o in copper:
+            if o is sh:
+                continue
+            ob = o.bbox()
+            if ob[0] > x1 + 1 or ob[2] < x0 - 1 or ob[1] > y1 + 1 or ob[3] < y0 - 1:
+                continue
+            og = (LineString(o.points).buffer(o.width / 2.0) if isinstance(o, Path)
+                  and len(o.points) >= 2 else box(*ob))
+            if og.distance(g) <= 1:
+                touched = True
+                break
+        if not touched:
+            out.append(sh)
+    return out
+
+
+def remove_orphan_fingers(session, cell_name: str, near_refs=None, reach=None,
+                          max_area=None) -> int:
+    """Delete orphan_fingers() (call inside the caller's undo step); how many."""
+    doomed = {id(s) for s in orphan_fingers(session, cell_name, near_refs, reach, max_area)}
+    if doomed:
+        cell = session.library.get_cell(cell_name)
+        cell.shapes[:] = [s for s in cell.shapes if id(s) not in doomed]
+    return len(doomed)
 
 
 # --- keeping a die's bonds with it when it moves -------------------------------------

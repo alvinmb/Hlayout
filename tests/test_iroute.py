@@ -424,3 +424,83 @@ def test_unroute_all_deletes_interactive_routes_too(board):
     assert len(board.iroute_slis()) == len(sl0)
     board.undo()
     assert board.iroute_locked() == n_locked
+
+
+# --- user-directed moves and part-way routes -------------------------------
+
+def _walk_all(s, n=150):
+    """Route the board one SLI at a time walking round; the picks that failed."""
+    failed = []
+    for _ in range(n):
+        sl = [x for x in s.iroute_slis() if (x["net"], x["a"], x["b"]) not in failed]
+        if not sl:
+            break
+        x = sl[0]
+        p = s.iroute_plan(sli=(*x["a"], *x["b"]), collide="walk", partial=False)
+        if p["ok"]:
+            s.iroute_commit(p)
+        else:
+            failed.append((x["net"], x["a"], x["b"]))
+    return failed
+
+
+def test_move_and_fix_items_parse():
+    assert IR._items(None, None, None) is None
+
+
+def test_item_at_finds_a_part_and_a_route(board):
+    name = board.current_cell_name
+    cell = board.library.get_cell(name)
+    from hlayout.scripting.hybridroute import _world_bbox
+    ref = min((r for r in cell.srefs if r.label), key=lambda r: (
+        (_world_bbox(board.library, r)[2] - _world_bbox(board.library, r)[0]) *
+        (_world_bbox(board.library, r)[3] - _world_bbox(board.library, r)[1])))
+    bb = _world_bbox(board.library, ref)
+    it = IR.item_at(board, ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2))
+    assert it[0] == "part"
+    x = board.iroute_slis()[0]
+    p = board.iroute_plan(sli=(*x["a"], *x["b"]))
+    board.iroute_commit(p)
+    tr = [q for q in p["preview"] if q["kind"] == "track"][0]["points"]
+    it = IR.item_at(board, ((tr[0][0] + tr[1][0]) / 2, (tr[0][1] + tr[1][1]) / 2), tol=20)
+    assert it[0] == "route" and it[2] == p["net"]
+    assert IR.item_boxes(board, [it[:2]])[0][0] == "route"
+
+
+def test_fixed_parts_stay_put_and_only_movable_ones_move(opamp):
+    locked = set(opamp.locked_parts())
+    for net, a, b in _walk_all(opamp)[:8]:
+        p = opamp.iroute_plan(sli=(*a, *b), collide="nudge", partial=False)
+        if not (p["ok"] and p.get("moved")):
+            continue
+        moved = set(p["moved"])
+        assert not moved & locked
+        # hold what it moved: those stay put
+        q = opamp.iroute_plan(sli=(*a, *b), collide="nudge", fix=sorted(moved), partial=False)
+        assert not set(q.get("moved") or {}) & moved
+        # let only one other part move: nothing else does
+        other = next(r.label for r in opamp.library.get_cell(opamp.current_cell_name).srefs
+                     if r.label and r.label not in moved and r.label not in locked)
+        q = opamp.iroute_plan(sli=(*a, *b), collide="nudge", move=[other], partial=False)
+        assert set(q.get("moved") or {}) <= {other}
+        assert not q.get("pushed")                    # no routes were let move
+        return
+    pytest.skip("no pick here needed a part moved")
+
+
+def test_a_blocked_pick_can_go_part_way(opamp):
+    for net, a, b in _walk_all(opamp)[:8]:
+        p = opamp.iroute_plan(sli=(*a, *b), collide="walk")
+        if p["ok"] or not p.get("partial"):
+            continue
+        q = p["partial"]
+        assert q["ok"] and q["partial"] and q["got_um"] >= IR.PART_WAY_MIN
+        assert q["got_um"] + q["left_um"] > q["got_um"]
+        before = _state(opamp)
+        r = opamp.iroute(sli=(*a, *b), collide="walk", partial=True)
+        assert r["part_way"] and r["drawn"]["locked"] > 0
+        assert opamp.find_shorts() == []
+        opamp.undo()
+        assert _state(opamp) == before
+        return
+    pytest.skip("no blocked pick with a part-way route here")

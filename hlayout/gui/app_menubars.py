@@ -181,8 +181,10 @@ class MenuBarsMixin:
             createm.add_radiobutton(label=label, value=mode, variable=self.mode_var,
                                      command=self._on_mode_change)
         createm.add_separator()
-        createm.add_radiobutton(label="Route (2-Layer)", value="route", variable=self.mode_var,
-                                 command=self._on_mode_change)
+        # Route (2-Layer) is gone from the menu: Edit > Interactive Route
+        # replaces it. Route mode itself stays -- it is where F2 in
+        # Interactive Route and Rip Up and Reroute hand a connection to
+        # finish it by hand.
         createm.add_radiobutton(label="Wire Bond", value="wire_bond", variable=self.mode_var,
                                  command=self._on_mode_change)
         createm.add_separator()
@@ -472,6 +474,126 @@ class MenuBarsMixin:
         self.context_bar.pack(side="top", fill="x")
         self._refresh_context_bar()
 
+    #: Button width (characters) on the Interactive Route context row --
+    #: narrower than TOOLBAR_BUTTON_WIDTH so its whole set fits one row.
+    IROUTE_BUTTON_WIDTH = 11
+
+    def _build_iroute_bar(self, bar):
+        """The context row while Interactive Route (or Rip Up One
+        Connection) is active: the tool's own commands as buttons --
+        the same as its keys -- kept in step with the tool by
+        _sync_iroute_bar()."""
+        tool = self.canvas.iroute_tool
+        if tool is None:
+            return
+        from .iroute_tool import MODES, COLLIDE
+        w = self.IROUTE_BUTTON_WIDTH
+
+        def btn(text, cmd):
+            b = ttk.Button(bar, text=text, command=cmd, width=w)
+            b.pack(side="left", padx=1, pady=2)
+            return b
+
+        def act(fn):
+            def run():
+                fn()
+                self.canvas.focus_set()          # keys keep working after a button
+            return run
+
+        self._ir_widgets = {}
+        self._ir_widgets["accept"] = btn("Accept", act(tool.accept))
+        self._ir_widgets["reject"] = btn("Reject", act(tool.escape))
+        self._ir_widgets["prev"] = btn("< Route", act(tool.prev_alt))
+        self._ir_widgets["next"] = btn("Route >", act(tool.next_alt))
+
+        self.iroute_mode_var = tk.StringVar(value=tool.mode)
+        self.iroute_collide_var = tk.StringVar(value=tool.collide)
+        self.iroute_advance_var = tk.BooleanVar(value=tool.auto_advance)
+        self.iroute_rip_var = tk.BooleanVar(value=tool.rip_mode)
+
+        def on_mode(_e=None):
+            if self.iroute_mode_var.get() != tool.mode:
+                tool.mode = self.iroute_mode_var.get()
+                tool._again()
+            self.canvas.focus_set()
+
+        def on_collide(_e=None):
+            if self.iroute_collide_var.get() != tool.collide:
+                tool.collide = self.iroute_collide_var.get()
+                tool._again()
+            self.canvas.focus_set()
+
+        ttk.Label(bar, text="Layers:").pack(side="left", padx=(8, 1))
+        mc = ttk.Combobox(bar, textvariable=self.iroute_mode_var, width=7, state="readonly",
+                          values=list(MODES))
+        mc.pack(side="left", padx=(0, 4))
+        mc.bind("<<ComboboxSelected>>", on_mode)
+        ttk.Label(bar, text="Collide:").pack(side="left", padx=(4, 1))
+        cc = ttk.Combobox(bar, textvariable=self.iroute_collide_var, width=7, state="readonly",
+                          values=list(COLLIDE))
+        cc.pack(side="left", padx=(0, 8))
+        cc.bind("<<ComboboxSelected>>", on_collide)
+
+        btn("Width...", act(tool.ask_width))
+        self._ir_widgets["drop"] = btn("Drop Waypt", act(tool.drop_waypoint))
+        self._ir_widgets["clear"] = btn("Clear Marks", act(tool.clear_marks))
+        self._ir_widgets["hand"] = btn("By Hand", act(tool.hand_off))
+
+        def on_advance():
+            if bool(self.iroute_advance_var.get()) != tool.auto_advance:
+                tool.toggle_advance()
+            self.canvas.focus_set()
+
+        def on_rip():
+            tool.rip_mode = bool(self.iroute_rip_var.get())
+            if tool.rip_mode:
+                tool.escape()
+            tool._say(tool.hint())
+            self.canvas.focus_set()
+
+        ttk.Checkbutton(bar, text="Auto-advance", variable=self.iroute_advance_var,
+                        command=on_advance).pack(side="left", padx=(8, 2))
+        ttk.Checkbutton(bar, text="Rip Up", variable=self.iroute_rip_var,
+                        command=on_rip).pack(side="left", padx=(2, 8))
+        btn("Count SLIs", self.count_slis)
+
+        def leave():
+            self.mode_var.set("select")
+            self._on_mode_change()
+        btn("Done", leave)
+        self._sync_iroute_bar()
+
+    def _sync_iroute_bar(self):
+        """Bring the Interactive Route row in step with the tool (it is
+        called whenever the tool reports to the status bar)."""
+        tool = self.canvas.iroute_tool
+        wd = getattr(self, "_ir_widgets", None)
+        if tool is None or not wd or self.canvas.draw_mode != "iroute":
+            return
+        try:
+            if not next(iter(wd.values())).winfo_exists():
+                return
+            for var, val in ((self.iroute_mode_var, tool.mode),
+                             (self.iroute_collide_var, tool.collide),
+                             (self.iroute_advance_var, tool.auto_advance),
+                             (self.iroute_rip_var, tool.rip_mode)):
+                if var.get() != val:
+                    var.set(val)
+            have_plan = tool.plan is not None
+            picked = tool.picked is not None
+            on = {"accept": have_plan and not tool.busy,
+                  "reject": have_plan or tool.busy,
+                  "prev": have_plan and tool.alt_i > 0 and not tool.busy,
+                  "next": picked and bool(tool.alts) and not tool.busy,
+                  "drop": picked and bool(tool.waypoints),
+                  "clear": bool(tool.movable or tool.fixed),
+                  }
+            for k, b in wd.items():
+                b.state(["!disabled"] if on.get(k, True) else ["disabled"])
+            wd["accept"].configure(text="Accept Part" if tool.partial else "Accept")
+        except Exception:
+            pass
+
     #: Fixed character width every button on the bottom toolbar and its
     #: context row is drawn at, so the row reads as one consistent set
     #: of controls instead of each button being sized to its own label
@@ -566,6 +688,9 @@ class MenuBarsMixin:
             self._toolbar_button(bar, "Find & Place Cell...", self.find_and_place_cell).pack(
                 side="left", padx=2, pady=2)
             cancel_btn()
+
+        elif mode == "iroute":
+            self._build_iroute_bar(bar)
 
         else:  # rect, text, zoomwin, measure -- single-click-then-click-again tools
             cancel_btn()

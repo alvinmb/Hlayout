@@ -392,7 +392,7 @@ def cost(summary, costs=None) -> float:
 def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "auto",
          cell_name: Optional[str] = None, on_line=None, cancel=None,
          time_budget: float = 20.0, collide: str = "nudge", width: Optional[float] = None,
-         avoid=None, waypoints=None) -> dict:
+         avoid=None, waypoints=None, move=None, fix=None, partial: bool = True) -> dict:
     """Route one SLI without changing the design. Pick it by a point
     ``at`` (the SLI nearest), by its ends ``sli`` = (x0, y0, x1, y1), or
     the shortest of ``net``. ``collide``: nudge (default: push other nets'
@@ -404,7 +404,14 @@ def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "aut
     ``width`` (DBU): the track width for this route (default: the net's).
     ``avoid``: earlier plans' previews whose corridors this one keeps off
     (an alternative route, Tab). ``waypoints``: [(x, y), ...] the route must
-    pass through, in order (routed leg by leg, walking round)."""
+    pass through, in order (routed leg by leg, walking round).
+    ``move`` / ``fix``: what the user lets move / holds still -- parts by
+    ref ("Q8"), interactive routes by id or all of a net's ("net:GND"). With
+    anything in ``move`` only those may move (shove pushes only those
+    routes, nudge moves only those parts); ``fix`` never moves; neither
+    given: automatic. ``partial`` (default): when it can't get all the way,
+    "partial" holds a plan that gets as far as it can (from whichever end
+    gets nearer) -- commit() it to route part way; the rest stays an SLI."""
     t0 = time.time()
     mode = norm_mode(mode)
     collide = str(collide or "shove").lower()
@@ -419,6 +426,7 @@ def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "aut
                              on_line, cancel, time_budget, width)
         p["time_s"] = round(time.time() - t0, 3)
         return p
+    allow, hold = _items(session, name, move), _items(session, name, fix) or set()
     p = _route_sli(session, name, s, mode, on_line, cancel, time_budget, width=width,
                    avoid=avoid)
     p["pushed"] = []
@@ -426,7 +434,8 @@ def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "aut
     if not p["ok"] and collide in ("shove", "nudge") and not p.get("joined") \
             and not p.get("header"):
         state = {"moved": 0, "deadline": t0 + SHOVE_SECONDS}
-        sh = _shove(session, name, s, mode, 0, state, on_line, cancel, time_budget)
+        sh = _shove(session, name, s, mode, 0, state, on_line, cancel, time_budget,
+                    allow=allow, hold=hold)
         if sh is not None:
             p = sh["first"]
             p.update(steps=sh["steps"], pushed=sh["pushed"], reason=None, moved={},
@@ -435,14 +444,42 @@ def plan(session, at=None, sli=None, net: Optional[str] = None, mode: str = "aut
             p["collide"] = "shove"
         elif collide == "nudge":
             nd = _nudge(session, name, s, mode, t0 + PICK_SECONDS,
-                        on_line, cancel, time_budget)
+                        on_line, cancel, time_budget, allow=allow, hold=hold)
             if nd.get("plan") is not None:
                 p = nd["plan"]
                 p["collide"] = "nudge"
             elif nd.get("why"):
                 p["reason"] = f"{p['reason']}; moving parts: {nd['why']}"
+    if not p["ok"] and partial and not p.get("joined") and not p.get("header"):
+        try:
+            p["partial"] = _part_way(session, name, s, mode, on_line, cancel, time_budget, width)
+        except Exception as e:                    # never lose the answer over it
+            p["partial"] = None
+            p["partial_error"] = str(e)
     p["time_s"] = round(time.time() - t0, 3)
     return p
+
+
+def _items(session, name, items):
+    """``move`` / ``fix`` as {("part", ref), ("route", id)}; None when not given."""
+    if items is None:
+        return None
+    if isinstance(items, str):
+        items = [t for t in items.replace(";", ",").split(",") if t.strip()]
+    routes = live_routes(session, name)
+    out = set()
+    for it in items:
+        if isinstance(it, (tuple, list)) and len(it) == 2:
+            out.add((str(it[0]), str(it[1])))
+            continue
+        t = str(it).strip()
+        if t.lower().startswith("net:"):
+            out |= {("route", rid) for rid, r in routes.items() if r["net"] == t[4:]}
+        elif t in routes:
+            out.add(("route", t))
+        else:
+            out.add(("part", t))
+    return out
 
 
 def _route_sli(session, name, s, mode, on_line=None, cancel=None, time_budget=20.0,
@@ -711,7 +748,8 @@ def _slim(p) -> dict:
     return {k: p.get(k) for k in ("routed", "mapping", "net", "a", "b", "mode", "cell")}
 
 
-def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget):
+def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget,
+           allow=None, hold=frozenset()):
     """Push other nets' interactive routes aside to make room for SLI ``s``
     (see the module doc). Returns {"first": the pick's own plan, "steps",
     "pushed": [nets], "pushed_preview"} or None when it can't be done
@@ -719,7 +757,8 @@ def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget):
     if depth > SHOVE_DEPTH or time.time() > state["deadline"]:
         return None
     routes = live_routes(session, name)
-    soft = {rid: r for rid, r in routes.items() if r["net"] != s["net"]}
+    soft = {rid: r for rid, r in routes.items() if r["net"] != s["net"]
+            and ("route", rid) not in hold and (allow is None or ("route", rid) in allow)}
     if not soft:
         return None
     # 1. the pick with every soft route out of the way: where it wants to go
@@ -762,7 +801,8 @@ def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget):
                 pushed.append(r["net"])
                 pushed_preview += [dict(x, pushed=True) for x in q["preview"]]
                 continue
-            sub = _shove(session, name, t, "auto", depth + 1, state, on_line, cancel, time_budget)
+            sub = _shove(session, name, t, "auto", depth + 1, state, on_line, cancel, time_budget,
+                         allow=allow, hold=hold)
             if sub is None:
                 return None
             _replay(session, name, sub["steps"])
@@ -773,6 +813,65 @@ def _shove(session, name, s, mode, depth, state, on_line, cancel, time_budget):
         if session.find_shorts(name):
             return None                           # never hand back a short
     return {"first": p1, "steps": steps, "pushed": pushed, "pushed_preview": pushed_preview}
+
+
+# --- part way ---------------------------------------------------------------------
+
+#: a part-way route has to get at least this much (um) nearer the far end
+PART_WAY_MIN = 500.0
+
+
+def _part_way(session, name, s, mode, on_line, cancel, time_budget, width):
+    """As far as SLI ``s`` can get: from each end, the 1st-conductor cells
+    the net can reach (walking round everything drawn), the one nearest the
+    other end, and a route to it (a loose end there). The better of the two
+    ends, as a plan with "partial": True, "stop", "got_um", "left_um" --
+    or None when neither end gets PART_WAY_MIN nearer."""
+    import numpy as np
+    from scipy import ndimage
+    from . import hybridroute as H
+    from . import pathfinder as PF
+    design, mapping = H.export_design(session, name, layers=1 if mode == "jumper" else 2,
+                                      ripup_passes=0, exclude_nets=[], keep_existing=True)
+    ox, oy = mapping["origin"]
+    design["routing"]["only"] = {"net": s["net"], "a": [s["a"][0] - ox, s["a"][1] - oy],
+                                 "b": [s["b"][0] - ox, s["b"][1] - oy]}
+    m = PF.route(design, local_dielectric=False, cond2_keepouts=mapping.get("local_keepouts"),
+                 _maps_only=True)
+    if not m["nets"]:
+        return None
+    G, P = m["G"], m["P"]
+    net = m["nets"][0]
+    a1 = np.array(m["allow"][net][0], bool).reshape(G.ny, G.nx)
+    lab, _n = ndimage.label(a1)
+    groups = P.groups.get(net) or []
+    if len(groups) != 2:
+        return None
+    full = math.dist(s["a"], s["b"])
+    best = None
+    for gi, (frm, to) in enumerate(((s["a"], s["b"]), (s["b"], s["a"]))):
+        g = groups[0] if math.dist(groups[0][0].centre, (frm[0] - ox, frm[1] - oy)) <= \
+            math.dist(groups[1][0].centre, (frm[0] - ox, frm[1] - oy)) else groups[1]
+        cells = {k for t in g for k in G.idxs(*t.centre)}
+        labs = {int(lab.ravel()[k]) for k in cells} - {0}
+        if not labs:
+            continue
+        reach = np.isin(lab, list(labs))
+        tx, ty = to[0] - ox, to[1] - oy
+        d = np.where(reach, np.hypot(G.X - tx, G.Y - ty), np.inf)
+        k = int(np.argmin(d))
+        left = float(d.ravel()[k])
+        if not np.isfinite(left) or full - left < PART_WAY_MIN:
+            continue
+        x, y = G.xy(k)
+        stop = (round(x + ox), round(y + oy))
+        q = _route_sli(session, name, s, mode, on_line, cancel, time_budget, width=width,
+                       ends=(frm, stop), wp=[stop])
+        if q["ok"] and (best is None or left < best["left_um"]):
+            q = dict(q, partial=True, stop=stop, frm=tuple(frm), got_um=round(full - left),
+                     left_um=round(left), a=tuple(frm), b=stop)
+            best = q
+    return best
 
 
 # --- moving parts (nudge) ---------------------------------------------------------
@@ -796,7 +895,8 @@ def _pick_tids(design, mapping, s):
     return best(gs[0], s["a"]), best(gs[1], s["b"])
 
 
-def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget) -> dict:
+def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget,
+           allow=None, hold=frozenset()) -> dict:
     """Move unlocked parts to let SLI ``s`` through (see the module doc):
     {"plan": a plan with "steps" and "moved"} or {"why": text}."""
     from shapely.geometry import box
@@ -836,7 +936,14 @@ def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget) -> di
                     pinned.add(f["owner"])
                 else:
                     on_part.setdefault(f["owner"], set()).add(rid)
-    locked = set(session.locked_parts(name)) | pinned
+    # the user's say: fixed parts, parts carrying a fixed route, and -- when
+    # anything is marked movable -- every part not marked
+    held_routes = {rid for k, rid in hold if k == "route"}
+    pinned |= {ref for ref, rids in on_part.items() if rids & held_routes}
+    locked = set(session.locked_parts(name)) | pinned | {ref for k, ref in hold if k == "part"}
+    if allow is not None:
+        mine = {ref for k, ref in allow if k == "part"}
+        locked |= {f["owner"] for f in feats if f["owner"] is not None and f["owner"] not in mine}
     traces = [(t["net"], float(t["widthUm"]), [(q["x"], q["y"]) for q in t["points"]])
               for t in design["routing"].get("fixedTraces") or []]
     pl = NG.plan(design, [{"net": s["net"], "from": ta, "to": tb}], locked=locked,
@@ -948,6 +1055,56 @@ def _route_at(session, name, at, tol):
         if d <= bd:
             best, bd = rid, d
     return best
+
+
+def item_at(session, at, cell_name: Optional[str] = None, tol: float = 100.0):
+    """What the user clicked, for marking it movable / fixed: ("route",
+    id, net) for an interactive route, ("part", ref, ref) for a placed
+    part (the smallest one under the point), ("track", None, None) for
+    other copper (it can't be moved), or None."""
+    from .hybridroute import _world_bbox
+    name = cell_name or session.current_cell_name
+    rid = _route_at(session, name, at, tol)
+    if rid is not None:
+        return ("route", rid, live_routes(session, name)[rid]["net"])
+    cell = session.library.get_cell(name)
+    best = None
+    for r in cell.srefs:
+        if not r.label:
+            continue
+        bb = _world_bbox(session.library, r)
+        if bb and bb[0] - tol <= at[0] <= bb[2] + tol and bb[1] - tol <= at[1] <= bb[3] + tol:
+            area = (bb[2] - bb[0]) * (bb[3] - bb[1])
+            if best is None or area < best[0]:
+                best = (area, r.label)
+    if best is not None:
+        return ("part", best[1], best[1])
+    try:
+        if _chain_ends(cell, session._route_layers(), at, tol) is not None:
+            return ("track", None, None)
+    except Exception:
+        pass
+    return None
+
+
+def item_boxes(session, items, cell_name: Optional[str] = None) -> list:
+    """World boxes to outline for marked items: [(kind, id, box)]."""
+    from .hybridroute import _world_bbox
+    name = cell_name or session.current_cell_name
+    cell = session.library.get_cell(name)
+    by = {r.label: r for r in cell.srefs if r.label}
+    routes = live_routes(session, name)
+    out = []
+    for kind, ident in items:
+        if kind == "part" and ident in by:
+            bb = _world_bbox(session.library, by[ident])
+            if bb:
+                out.append((kind, ident, bb))
+        elif kind == "route" and ident in routes:
+            for sh in cell.shapes:
+                if _sig(sh) in routes[ident]["sigs"]:
+                    out.append((kind, ident, sh.bbox()))
+    return out
 
 
 def _chain_ends(cell, layers, at, tol, pads=(), vias=()):
@@ -1261,10 +1418,18 @@ def commit(session, p: dict) -> dict:
 
 
 def route(session, at=None, sli=None, net=None, mode="auto", cell_name=None,
-          on_line=None, cancel=None, collide="nudge") -> dict:
+          on_line=None, cancel=None, collide="nudge", width=None, waypoints=None,
+          move=None, fix=None, partial=False) -> dict:
     """plan() then commit() when it routed: the result of plan() plus
-    "drawn" (commit's counts) or "drawn": None."""
+    "drawn" (commit's counts) or "drawn": None. With ``partial`` a pick that
+    can't get all the way is drawn part way ("part_way": True)."""
     p = plan(session, at=at, sli=sli, net=net, mode=mode, cell_name=cell_name,
-             on_line=on_line, cancel=cancel, collide=collide)
+             on_line=on_line, cancel=cancel, collide=collide, width=width,
+             waypoints=waypoints, move=move, fix=fix, partial=partial)
+    if not p["ok"] and partial and p.get("partial"):
+        q = dict(p["partial"])
+        q["part_way"], q["reason_full"] = True, p["reason"]
+        q["drawn"] = commit(session, q)
+        return q
     p["drawn"] = commit(session, p) if p["ok"] else None
     return p

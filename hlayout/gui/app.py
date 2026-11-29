@@ -168,7 +168,7 @@ class App(
         self.canvas.on_chip_pin = self._on_chip_pin
         self.canvas.on_chip_pins_done = self._on_chip_pins_done
         self.canvas.on_chip_pins_cancel = self._on_chip_pins_cancel
-        self.canvas.on_draw_mode_changed = lambda mode: self.mode_var.set(mode)
+        self.canvas.on_draw_mode_changed = self._on_canvas_mode_changed
         self.canvas.on_request_mode = self._pick_mode
         self._chip_wizard = None
         self._on_route_opts_change()
@@ -702,6 +702,14 @@ class App(
         win.bind("<Escape>", lambda e: win.destroy())
         x_entry.focus_set()
         x_entry.select_range(0, "end")
+
+    def _on_canvas_mode_changed(self, mode):
+        """The canvas changed tool on its own (a menu entry, a command, Esc
+        out of a tool): the mode picker and the context row follow."""
+        changed = self.mode_var.get() != mode
+        self.mode_var.set(mode)
+        if changed or mode == "iroute":
+            self._refresh_context_bar()
 
     def _on_mode_change(self):
         self.canvas.set_mode(self.mode_var.get())

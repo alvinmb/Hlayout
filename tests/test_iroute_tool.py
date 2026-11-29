@@ -32,8 +32,9 @@ PREAMP = os.path.join(ROOT, "LAYOUT_EXAMPLES", "example_pre_amp", "PRE+AMP.gds")
 
 
 class FakeEvent:
-    def __init__(self, x, y, shift=False, ctrl=False):
-        self.x, self.y, self.state = x, y, (1 if shift else 0) | (4 if ctrl else 0)
+    def __init__(self, x, y, shift=False, ctrl=False, alt=False):
+        self.x, self.y = x, y
+        self.state = (1 if shift else 0) | (4 if ctrl else 0) | (0x20000 if alt else 0)
 
 
 class FakeCanvas:
@@ -72,6 +73,9 @@ class FakeCanvas:
 
     def create_polygon(self, *a, **k):
         self.items.append((k.get("tags"), "poly", a, k))
+
+    def create_oval(self, *a, **k):
+        self.items.append((k.get("tags"), "oval", a, k))
 
     def after(self, ms, fn):
         self.queue.append(fn)
@@ -331,3 +335,66 @@ def test_rip_up_mode_rips_on_a_plain_click(tool):
     n1 = len(tool.session.iroute_slis())
     tool.click(FakeEvent(*tool.canvas.to_px(*m)))
     assert len(tool.session.iroute_slis()) == n1 + 1
+
+
+def test_alt_click_marks_a_part_movable_fixed_then_clear(tool):
+    from hlayout.gui.iroute_tool import MOVABLE_COLOR, FIXED_COLOR
+    from hlayout.scripting.hybridroute import _world_bbox
+    x = tool.slis()[0]
+    tool.click(FakeEvent(*_mid_px(tool, x)))
+    tool.canvas.pump()
+    cell = tool.session.library.get_cell(tool.canvas.cell_name)
+    ref = min((r for r in cell.srefs if r.label), key=lambda r: (
+        (_world_bbox(tool.session.library, r)[2] - _world_bbox(tool.session.library, r)[0]) *
+        (_world_bbox(tool.session.library, r)[3] - _world_bbox(tool.session.library, r)[1])))
+    bb = _world_bbox(tool.session.library, ref)
+    px = tool.canvas.to_px((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+    tool.click(FakeEvent(*px, alt=True))
+    assert tool.movable == {("part", ref.label)} and "may move" in tool.canvas.status[-1]
+    tool.canvas.pump()
+    assert any(i[1] == "rect" and i[3].get("outline") == MOVABLE_COLOR for i in tool.canvas.items)
+    assert "may move: " + ref.label in tool.hint()
+    tool.click(FakeEvent(*px, alt=True))
+    assert tool.fixed == {("part", ref.label)} and not tool.movable
+    tool.canvas.pump()
+    assert any(i[1] == "rect" and i[3].get("outline") == FIXED_COLOR for i in tool.canvas.items)
+    tool.click(FakeEvent(*px, alt=True))
+    assert not tool.fixed and not tool.movable
+    tool.click(FakeEvent(*px, alt=True))
+    tool.clear_marks()
+    assert not tool.movable
+    tool.canvas.pump()
+
+
+def test_marks_reset_on_a_new_pick_and_pass_to_the_plan(tool):
+    x = tool.slis()[0]
+    tool.click(FakeEvent(*_mid_px(tool, x)))
+    tool.canvas.pump()
+    tool.movable = {("part", "NOPE")}
+    tool.start(tool.picked)
+    tool.canvas.pump()
+    assert tool.plan is not None or tool.canvas.status
+    tool.accept()
+    assert not tool.movable and not tool.fixed
+
+
+def test_a_failed_pick_previews_part_way_and_enter_accepts(tool, monkeypatch):
+    from hlayout.scripting import iroute as IR
+    real = IR.plan
+
+    def fake(session, **kw):
+        p = real(session, **kw)
+        if p["ok"]:
+            q = dict(p, partial=True, stop=p["b"], frm=p["a"], got_um=900, left_um=600)
+            p = dict(p, ok=False, reason="blocked", partial=q)
+        return p
+    monkeypatch.setattr(IR, "plan", fake)
+    x = tool.slis()[0]
+    n = len(tool.session.iroute_slis())
+    tool.click(FakeEvent(*_mid_px(tool, x)))
+    tool.canvas.pump()
+    assert tool.partial and "Part way: 0.90 of 1.50 mm" in tool.canvas.status[-1]
+    assert any(i[1] == "oval" for i in tool.canvas.items)
+    tool.accept()
+    assert "routed part way" in tool.canvas.status[-1]
+    assert not tool.partial and len(tool.session.iroute_slis()) <= n

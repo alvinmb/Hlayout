@@ -211,6 +211,7 @@ class HybridCommandsMixin:
         if tool is not None:
             tool.rip_mode = True
             self.canvas.on_mode_status(tool.hint())
+            self._sync_iroute_bar()
 
     def count_slis(self):
         """Tools > Count SLIs: how many straight-line interconnects are left
@@ -285,6 +286,8 @@ class HybridCommandsMixin:
             return
         msg = (f"Fanned out: {r['fingers']} fingers + bonds ("
                + ", ".join(f"{d} {len(p)}" for d, p in r["dies"].items()) + ")")
+        if r.get("orphans_removed"):
+            msg += f"; {r['orphans_removed']} orphan finger(s) with no bond removed"
         fb = r.get("fitted") or {}
         if fb.get("fingers"):
             msg += (f"; {fb['fingers']} fitted towards their nets, "
