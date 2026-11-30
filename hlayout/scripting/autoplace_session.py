@@ -55,6 +55,10 @@ DEFAULTS = {
     #: track demand vs the tracks the gaps between parts can hold, on a grid
     #: of 4 track pitches over the area inside the I/O ring (hlayout.core.routeroom)
     "routing_room": 0.0,
+    #: Check Routability also runs the capacity-mesh predicted route
+    #: (hlayout.scripting.capacity_mesh): ~0.2-1 s more, a diagnostic --
+    #: it does not change the placement
+    "mesh_check": False,
     #: pin access (um, 0 = off): extra room on the sides a part's pins face --
     #: two facing pin sides get this much more between them (one routing
     #: channel = track + 2 spacings, less the clearance)

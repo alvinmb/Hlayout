@@ -72,7 +72,7 @@ def open_channels(session, netlist=None, passes: int = 30, margin: float = 200.0
     except Exception:
         locked = set()
     t0 = time.time()
-    rep = check(session, cell_name=cell_name)
+    rep = check(session, cell_name=cell_name, mesh=False)
     start = rep["walled"]
     say(f"start: {rep['walled']} of {rep['connections']} connection(s) walled in, "
         f"{rep['no_xo']} crossing(s) with no crossover room")
@@ -102,7 +102,7 @@ def open_channels(session, netlist=None, passes: int = 30, margin: float = 200.0
                     p.y += dy
                     with session._batch():
                         apply(session, placer, info)
-                    r2 = check(session, cell_name=cell_name)
+                    r2 = check(session, cell_name=cell_name, mesh=False)
                     session.undo()
                     p.x -= dx
                     p.y -= dy

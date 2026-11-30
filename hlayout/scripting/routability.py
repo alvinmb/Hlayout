@@ -16,10 +16,17 @@ a track, a crossover strip and a crossover contact may go) and reports:
     the free space in each tile can hold; the hot spots are where parts
     need spreading;
   * crossings with no room for a crossover -- an SLI crossing of two nets
-    where neither net has a crossover contact site near it.
+    where neither net has a crossover contact site near it;
+  * predicted route (``mesh``) -- a global route over free-space regions
+    (hlayout.scripting.capacity_mesh): how many connections PathFinder will
+    route, the ones it won't and why, the crowded regions. ~0.2-1 s. Off by
+    default: on 18 Auto Place outputs per board it ranked them at Spearman
+    ~0.6 against PathFinder (RUDY 0.54-0.84), so it is a diagnostic, not yet
+    a better ranking (bench 2026-11-30, _bench/mesh).
 
 ``check(session)`` -> {"connections", "walled", "crossings", "no_xo",
-"hot", "score", "sections"} -- ``sections`` in the Auto Place report's form
+"hot", "score", "predicted" (None with mesh=False), "mesh_ms", "mesh_failed",
+"sections"} -- ``sections`` in the Auto Place report's form
 (see autoplace_report), so the Auto Place window can list them. Run it
 after Fan Out Die Bonds and Bond Header (dies with no bonds can't be
 judged).
@@ -102,7 +109,7 @@ class _DSU:
 
 
 def check(session, cell_name=None, cell: float = 100.0, tile: float = 1000.0,
-          xo_radius: float = 1500.0) -> dict:
+          xo_radius: float = 1500.0, mesh: bool = False) -> dict:
     from scipy import ndimage
 
     from . import pathfinder as PF
@@ -311,11 +318,50 @@ def check(session, cell_name=None, cell: float = 100.0, tile: float = 1000.0,
                                       " to uncross them, or move them apart",
                             "refs": ends, "box": wbox([(c[0], c[1], c[0], c[1])], xo_radius),
                             "fix": None})
+    # ---- 4. predicted route: a global route on free-space regions
+    #      (hlayout.scripting.capacity_mesh) -- ranks placements by the
+    #      connections PathFinder will route
+    mesh_rows, pred, mesh_ms, mres = [], None, None, None
+    if mesh:
+        try:
+            from . import capacity_mesh as CM
+            mres = CM.score(M, cell=float(cell))
+            pred, mesh_ms = mres["predicted"], mres["ms"]
+        except Exception as e:                       # never let it break the check
+            mesh_rows.append({"sev": INFO, "item": "Predicted route", "detail": f"not run ({e})",
+                              "refs": [], "box": None, "fix": None})
+    if mres is not None:
+        lost = mres["connections"] - pred
+        mesh_rows.append({
+            "sev": WARN if lost else INFO, "item": "Predicted route",
+            "detail": f"about {pred}/{mres['connections']} connections will route "
+                      f"({mres['crossovers']} crossover(s); {mres['regions']} regions, "
+                      f"{mres['ms']} ms) -- a global route on the free space, no copper",
+            "refs": [], "box": None, "fix": None})
+        for f in mres["failed"][:40]:
+            refs = sorted({r_ for r_ in (_ref(f["a"]), _ref(f["b"])) if r_})
+            (ax, ay), (bx, by) = f["pa"], f["pb"]
+            mesh_rows.append({
+                "sev": WARN, "item": f"{f['net']}: {f['a']} - {f['b']} predicted unrouted",
+                "detail": f["why"], "refs": refs,
+                "box": wbox([(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))], 500),
+                "fix": None})
+        for v, bx in mres["hot"][:5]:
+            refs = sorted({_ref(t.tid) for t in P.terminals if _ref(t.tid)
+                           and bx[0] - 1000 <= t.centre[0] <= bx[2] + 1000
+                           and bx[1] - 1000 <= t.centre[1] <= bx[3] + 1000})
+            mesh_rows.append({
+                "sev": WARN, "item": f"Crowded region ({v} track(s) or crossing(s) over)",
+                "detail": "more tracks want through here than fit -- spread "
+                          + (", ".join(refs[:8]) or "the parts here"),
+                "refs": refs, "box": wbox([bx], 300), "fix": None})
+
     nw = len(walled)
     score = max(0.0, 1.0 - (nw + len(xo_rows)) / max(1, n_conn))
     head = (f"Routability: {n_conn - nw}/{n_conn} connections reachable, "
             f"{n_x} SLI crossing(s), {len(xo_rows)} with no room for a crossover, "
-            f"track demand {100 * util:.0f}% of capacity")
+            f"track demand {100 * util:.0f}% of capacity"
+            + (f", about {pred}/{mres['connections']} predicted to route" if pred is not None else ""))
     unb = mapping.get("unbonded") or []
     notes = []
     if unb:
@@ -324,10 +370,12 @@ def check(session, cell_name=None, cell: float = 100.0, tile: float = 1000.0,
                                 + ", ".join(unb[:10]), "refs": sorted({u.split('.')[0] for u in unb}),
                       "box": None, "fix": None})
     sections = [{"title": f"Routability -- {100 * score:.0f}% ({head[13:]})",
-                 "rows": notes + walled + xo_rows + hot_rows}]
+                 "rows": notes + mesh_rows + walled + xo_rows + hot_rows}]
     return {"walled_rows": walled, "connections": n_conn, "walled": nw, "crossings": n_x, "no_xo": len(xo_rows),
             "hot": len(hot), "util": util, "score": score, "headline": head, "sections": sections,
-            "errors": nw + len(xo_rows), "warnings": len(hot) + len(notes)}
+            "errors": nw + len(xo_rows), "warnings": len(hot) + len(notes),
+            "predicted": pred, "mesh_ms": mesh_ms,
+            "mesh_failed": mres["failed"] if mres else []}
 
 
 def to_text(rep) -> str:

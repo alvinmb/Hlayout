@@ -170,6 +170,9 @@ class AutoPlaceWindow(tk.Toplevel):
                                      state="disabled")
         self.fixall_btn.pack(fill="x")
         ttk.Button(side3, text="Check Routability", command=self._rep_check).pack(fill="x", pady=(12, 0))
+        self.mesh_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(side3, text="+ predicted route", variable=self.mesh_var,
+                        command=self._mesh_toggled).pack(anchor="w")
         ttk.Button(side3, text="Open Channels", command=self._rep_open).pack(fill="x", pady=(4, 0))
         ttk.Button(side3, text="Copy", command=self._rep_copy).pack(fill="x", pady=(12, 4))
         ttk.Button(side3, text="Save...", command=self._rep_save).pack(fill="x")
@@ -223,6 +226,7 @@ class AutoPlaceWindow(tk.Toplevel):
                         ("sli_crossing", "sli_crossing"), ("edge", "edge")):
             self.v[key].set(f"{float(S.get(sk, 0) or 0):g}")
         self._fill_res_layers(S)
+        self.mesh_var.set(bool(S.get("mesh_check", False)))
         for cls, var in self.cw.items():
             var.set(f"{float(S['class_weights'].get(cls, 1.0)):g}")
         from ..scripting.autoplace_session import library_cells
@@ -755,12 +759,25 @@ class AutoPlaceWindow(tk.Toplevel):
         self.fix_btn.config(state="disabled")
         self._rep_note("")
 
+    def _mesh_toggled(self):
+        """'+ predicted route': saved with the design (mesh_check)."""
+        try:
+            self.session.set_autoplace_settings(mesh_check=bool(self.mesh_var.get()))
+        except Exception:
+            pass
+
     def _rep_check(self):
         """Check Routability: the router's own view of the board, no routing
-        (hlayout.scripting.routability) -- added to the report."""
+        (hlayout.scripting.routability) -- added to the report. With
+        '+ predicted route' also the capacity-mesh global route
+        (hlayout.scripting.capacity_mesh): connections predicted unrouted,
+        crowded regions."""
         from ..scripting.routability import check
+        if self.mesh_var.get():
+            self._say("Checking routability (with predicted route)...", "run", None)
+            self.update_idletasks()
         try:
-            rr = check(self.session)
+            rr = check(self.session, mesh=bool(self.mesh_var.get()))
         except Exception as e:
             self._say(f"Check Routability failed -- {e}", "err")
             return

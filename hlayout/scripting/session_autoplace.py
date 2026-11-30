@@ -46,7 +46,8 @@ class AutoPlaceMixin:
         """Auto Place with ``tries`` seeds (or the given ``seeds``), keeping
         the placement the routability check rates best -- fewest walled-in
         connections, then crossings with no room for a crossover, then track
-        demand, then net length. Bare dies are fanned out for the check and
+        demand, then net length (``rank="mesh"``: most connections the
+        capacity mesh predicts to route first -- experimental). Bare dies are fanned out for the check and
         on the kept placement. -> {"seed", "tries", "legal", "fanned_out",
         ...}. See hlayout.scripting.autoplace_tries."""
         from .autoplace_tries import auto_place_tries
@@ -56,16 +57,18 @@ class AutoPlaceMixin:
         r.pop("info", None)
         return r
 
-    def check_routability(self, cell_name: Optional[str] = None, text: bool = False):
+    def check_routability(self, cell_name: Optional[str] = None, text: bool = False,
+                          mesh: bool = False):
         """Will the placement route? In seconds, without routing: the
         connections no path can ever reach (walled in by the parts round
         them, no room for a crossover) with the parts in the way, the SLI
         crossings with no room for a crossover, and the track demand
-        against the free space (RUDY). Run it after Fan Out Die Bonds and
-        Bond Header. -> the report dict (``text``: as text). See
-        hlayout.scripting.routability."""
+        against the free space (RUDY), and (``mesh``) how many connections
+        PathFinder is predicted to route, from a global route on the free
+        space. Run it after Fan Out Die Bonds and Bond Header. -> the report
+        dict (``text``: as text). See hlayout.scripting.routability."""
         from .routability import check, to_text
-        rep = check(self, cell_name=cell_name)
+        rep = check(self, cell_name=cell_name, mesh=mesh)
         return to_text(rep) if text else rep
 
     def auto_place(self, netlist, overrides: Optional[str] = None, cell_name: Optional[str] = None,

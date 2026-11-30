@@ -246,7 +246,7 @@ def _run(session, placer, info, step, keep, pocket_cost, say, cancel, repair=8):
         cell.srefs[:] = [r for r in saved if not r.label or r.label in keep_refs
                          or r.label not in {p.ref for p in parts}]
         try:
-            return check(session, cell_name=info["cell"])
+            return check(session, cell_name=info["cell"], mesh=False)
         finally:
             cell.srefs[:] = saved
 

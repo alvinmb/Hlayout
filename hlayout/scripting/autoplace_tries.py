@@ -5,7 +5,10 @@
 """Auto Place with tries: place the netlist with several seeds and keep the
 placement the routability check rates best (fewest walled-in connections,
 then fewest crossings with no room for a crossover, then the lowest track
-demand, then the shortest nets). Each try is placed, fanned out (bare dies)
+demand, then the shortest nets). ``rank="mesh"`` puts the connections the
+capacity mesh predicts to route first -- experimental: on 18 Auto Place
+outputs per board it lost ~1 connection less than this key in a best of 3 on
+PRE+AMP and ~0.2 more on op_amp (bench 2026-11-30, _bench/mesh). Each try is placed, fanned out (bare dies)
 and checked, then undone; the best is put back -- one undo step for the
 placement and one for its fan-out. Placement with a seed is repeatable, so
 the kept result is exactly the one that was scored."""
@@ -26,7 +29,7 @@ def _has_dies(session, cell_name=None):
 
 
 def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=None,
-                     on_line=None, cancel=None, **settings) -> dict:
+                     on_line=None, cancel=None, rank: str = "check", **settings) -> dict:
     from .autoplace_session import apply, build_job
     from .routability import check
     say = on_line or (lambda _m: None)
@@ -53,7 +56,7 @@ def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=Non
             except LayoutError:
                 pass
         try:
-            rep = check(session, cell_name=cell_name)
+            rep = check(session, cell_name=cell_name, mesh=(rank == "mesh"))
         except Exception as e:
             rep = None
             say(f"seed {sd}: check failed ({e})")
@@ -62,10 +65,13 @@ def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=Non
         session.undo()
         session._notify()
         legal = not bad and not out
+        pred = rep.get("predicted") if rep else None
         key = ((0 if legal else 1),
+               -(pred if pred is not None else -1),
                rep["walled"] if rep else 999, rep["no_xo"] if rep else 999,
                round(rep["util"], 2) if rep else 9.0, placer.wirelength())
         line = (f"seed {sd}: {'legal' if legal else 'NOT LEGAL'}, "
+                + (f"{pred}/{rep['connections']} predicted to route, " if rep and pred is not None else "")
                 + (f"{rep['connections'] - rep['walled']}/{rep['connections']} reachable, "
                    f"{rep['no_xo']} crossing(s) with no crossover room, "
                    f"demand {100 * rep['util']:.0f}%, " if rep else "")
