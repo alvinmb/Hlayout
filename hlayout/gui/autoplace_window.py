@@ -197,6 +197,9 @@ class AutoPlaceWindow(tk.Toplevel):
         ttk.Label(sf, text="Resistor conductor:").grid(row=2, column=0, sticky="e", padx=4, pady=2)
         self.res_box = ttk.Combobox(sf, textvariable=self.v["res_layer"], width=40, state="readonly")
         self.res_box.grid(row=2, column=1, columnspan=5, sticky="w")
+        ttk.Checkbutton(sf, text="Check Routability adds the predicted route (capacity mesh, ~1 s)",
+                        variable=self.mesh_var, command=self._mesh_toggled).grid(
+            row=3, column=0, columnspan=6, sticky="w", padx=4, pady=(4, 0))
 
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=(8, 0))
