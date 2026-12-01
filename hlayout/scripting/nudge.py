@@ -26,6 +26,19 @@ substrate, and every copper feature of it keeps the minimum spacing from
 every other part's copper (bodies may not overlap anything). Moves for the
 same part from several connections are merged (the largest each way). A bare
 die moves with its bond fingers (and wire bonds, see fanout.carry_bonds).
+
+A bond finger in the way is first slid on its own -- the die stays -- to the
+nearest spot that clears the path and keeps the bond rules: the wire's
+length between the Wire Bonds minimum and maximum, leaving its pad within
+the departure angle of the die edge's normal, the finger off its die and
+``sp`` from every other part's copper, inside the substrate edge, and its
+bond crossing no other bond. Only when no such spot exists does the die
+move instead. A finger slide is a move keyed "F_<die>_<pin>" in the plan's
+"moves"; apply() slides it (bondfit.slide_fingers). Fingers of a locked die
+stay where they are, and so does a finger whose key is in ``locked``.
+``max_move`` caps parts, not fingers: the bond rules
+already bound how far a finger can go.
+
 Header I/O pads never move. Locked parts (Session.lock_parts) never move.
 
 plan() works on the hybrid.json design dict (substrate coordinates);
@@ -307,8 +320,9 @@ def _move_ok(feats, owner, dx, dy, moved, P, sp):
 
     def shifted(f, o):
         ddx, ddy = (dx, dy) if o == owner else moved.get(o, (0.0, 0.0))
+        fx, fy = moved.get(f.get("pid") or "", (0.0, 0.0)) if _is_finger(f) else (0.0, 0.0)
         r = f["rect"]
-        return (r[0] + ddx, r[1] + ddy, r[2] + ddx, r[3] + ddy)
+        return (r[0] + ddx + fx, r[1] + ddy + fy, r[2] + ddx + fx, r[3] + ddy + fy)
     e = P.edge
     for f in mine:
         r = shifted(f, owner)
@@ -335,17 +349,163 @@ def _move_ok(feats, owner, dx, dy, moved, P, sp):
     return True
 
 
+def _is_finger(f) -> bool:
+    """A bond finger of a die (it can slide on its own, see the module doc)."""
+    return f.get("kind") == "pad" and f.get("owner") is not None and \
+        str(f.get("pid") or "").startswith("F_")
+
+
+def _seg_x(a, b, c, d) -> bool:
+    """Segments ab and cd cross (touching ends don't count)."""
+    def o(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    d1, d2, d3, d4 = o(a, b, c), o(a, b, d), o(c, d, a), o(c, d, b)
+    return d1 * d2 < 0 and d3 * d4 < 0
+
+
+def finger_slide(design, feats, pid, need, ux, uy, moved, P, sp,
+                 length_step: float = 50.0, angle_step: float = 5.0):
+    """The smallest slide (dx, dy) of bond finger ``pid`` that moves it at
+    least ``need`` um along (ux, uy) and keeps the bond rules (module doc),
+    the other parts where ``moved`` {ref or finger key: (dx, dy)} puts them.
+    None when there is no such spot."""
+    fi = next((i for i, f in enumerate(feats) if f.get("pid") == pid and _is_finger(f)), None)
+    if fi is None:
+        return None
+    f = feats[fi]
+    die_ref = f["owner"]
+    die = next((d for d in design.get("dies") or [] if d["refdes"] == die_ref), None)
+    wire = next((w for w in design.get("wires") or []
+                 if (w.get("to") or {}).get("pad") == pid
+                 and (w.get("from") or {}).get("kind") == "DIE_PAD"), None)
+    if die is None or wire is None:
+        return None
+    pad = next((q for q in die.get("pads") or [] if str(q.get("id")) == str(wire["from"].get("pad"))),
+               None)
+    if pad is None:
+        return None
+    bw = (design.get("rules") or {}).get("bondWire") or {}
+    lo, hi = float(bw.get("minLengthUm", 0) or 0), float(bw.get("maxLengthUm", 0) or 0)
+    amax = max(0.0, min(85.0, float(bw.get("maxAngleDeg", 45.0) or 45.0)))
+    if hi <= 0:
+        return None
+    ox, oy = float(die["origin"]["x"]), float(die["origin"]["y"])
+    dmx, dmy = moved.get(die_ref, (0.0, 0.0))
+    ox, oy = ox + dmx, oy + dmy
+    dw, dh = float(die["widthUm"]), float(die["heightUm"])
+    px, py = ox + float(pad["position"]["x"]), oy + float(pad["position"]["y"])
+    # the die edge's outward normal at the pad
+    cx, cy = ox + dw / 2.0, oy + dh / 2.0
+    ex, ey = (px - cx) / max(dw / 2.0, 1.0), (py - cy) / max(dh / 2.0, 1.0)
+    if abs(ex) >= abs(ey):
+        nx, ny = (1.0 if ex > 0 else -1.0), 0.0
+    else:
+        nx, ny = 0.0, (1.0 if ey > 0 else -1.0)
+    r0 = f["rect"]
+    fx0, fy0 = moved.get(pid, (0.0, 0.0))
+    c0x, c0y = (r0[0] + r0[2]) / 2.0 + dmx + fx0, (r0[1] + r0[3]) / 2.0 + dmy + fy0
+    hw, hh = (r0[2] - r0[0]) / 2.0, (r0[3] - r0[1]) / 2.0
+    keep = float(die.get("attachKeepoutUm") or 0) + sp
+
+    def at(g):
+        o = g["owner"]
+        ddx, ddy = moved.get(o, (0.0, 0.0)) if o is not None else (0.0, 0.0)
+        gx, gy = moved.get(g.get("pid") or "", (0.0, 0.0)) if _is_finger(g) else (0.0, 0.0)
+        q = g["rect"]
+        return (q[0] + ddx + gx, q[1] + ddy + gy, q[2] + ddx + gx, q[3] + ddy + gy)
+    others = [(g, at(g)) for i, g in enumerate(feats) if i != fi]
+    # every other bond, where the moves put its ends
+    fing_at = {g.get("pid"): at(g) for g in feats if _is_finger(g)}
+    dies = {d["refdes"]: d for d in design.get("dies") or []}
+    bonds = []
+    for w in design.get("wires") or []:
+        if w is wire:
+            continue
+        a_, b_ = w.get("from") or {}, w.get("to") or {}
+        ends = []
+        for e in (a_, b_):
+            if e.get("kind") == "DIE_PAD":
+                d = dies.get(e.get("die"))
+                q = next((q for q in (d or {}).get("pads") or [] if str(q.get("id")) == str(e.get("pad"))),
+                         None)
+                if d is None or q is None:
+                    break
+                mx, my = moved.get(d["refdes"], (0.0, 0.0))
+                ends.append((float(d["origin"]["x"]) + float(q["position"]["x"]) + mx,
+                             float(d["origin"]["y"]) + float(q["position"]["y"]) + my))
+            else:
+                r_ = fing_at.get(e.get("pad"))
+                if r_ is None:
+                    break
+                ends.append(((r_[0] + r_[2]) / 2.0, (r_[1] + r_[3]) / 2.0))
+        if len(ends) == 2:
+            bonds.append(tuple(ends))
+    e = P.edge
+    net = f["net"]
+    best, bd = None, 1e300
+    steps_a = max(1, int(amax // max(angle_step, 0.5)))
+    length = max(lo, 1.0)
+    while length <= hi + 1e-6:
+        for k in range(-steps_a, steps_a + 1):
+            if abs(k * angle_step) > amax + 1e-6:
+                continue
+            th = math.radians(k * angle_step)
+            vx = nx * math.cos(th) - ny * math.sin(th)
+            vy = nx * math.sin(th) + ny * math.cos(th)
+            c = (round(px + vx * length), round(py + vy * length))
+            dx, dy = c[0] - c0x, c[1] - c0y
+            if dx * ux + dy * uy < need - 1e-6:
+                continue                                    # not out of the way
+            dd = math.hypot(dx, dy)
+            if dd >= bd:
+                continue
+            r = (c[0] - hw, c[1] - hh, c[0] + hw, c[1] + hh)
+            if r[0] < e or r[1] < e or r[2] > P.w - e or r[3] > P.h - e:
+                continue
+            ok = True
+            for g, q in others:
+                if g["owner"] == die_ref and g["kind"] == "die":
+                    gx = max(q[0] - r[2], r[0] - q[2], 0.0)
+                    gy = max(q[1] - r[3], r[1] - q[3], 0.0)
+                    if math.hypot(gx, gy) < keep - 1e-6:
+                        ok = False
+                        break
+                    continue
+                ovx = min(r[2], q[2]) - max(r[0], q[0])
+                ovy = min(r[3], q[3]) - max(r[1], q[1])
+                if g["net"] is not None and net and g["net"] == net:
+                    continue                                # same net may touch
+                if ovx > 0 and ovy > 0:
+                    ok = False
+                    break
+                if g["net"] is not None:
+                    gx = max(q[0] - r[2], r[0] - q[2], 0.0)
+                    gy = max(q[1] - r[3], r[1] - q[3], 0.0)
+                    if math.hypot(gx, gy) < sp - 1e-6:
+                        ok = False
+                        break
+            if not ok:
+                continue
+            if any(_seg_x((px, py), c, a_, b_) for a_, b_ in bonds):
+                continue
+            best, bd = (float(dx), float(dy)), dd
+        length += length_step
+    return best
+
+
 def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 50.0,
          snap: float = 10.0, traces=(), say=None) -> dict:
     """Moves that let the ``unrouted`` connections ({"net", "from", "to"})
     through: parts in the way of each one's clean path, and -- the usual case
     once the board is routed -- the parts either side of the worst channel
     on that path, where the other nets' ``traces`` [(net, w, [(x, y)])] leave
-    no room for one more track. Returns {"moves": {ref: (dx, dy)}, "why": [text], "stuck":
-    [connections no move helps]}."""
+    no room for one more track. Returns {"moves": {ref or "F_<die>_<pin>":
+    (dx, dy)}, "why": [text], "stuck": [connections no move helps]} -- a
+    finger key is a bond finger slid on its own (see the module doc)."""
     say = say or (lambda _m: None)
     locked = set(locked or ())
     want: Dict[str, List[float]] = {}            # ref -> [+x, -x, +y, -y] needs
+    finger_want: Dict[str, tuple] = {}           # finger key -> (need, ux, uy, at, die)
     why, stuck = [], []
     P = None
     feats = None
@@ -358,7 +518,8 @@ def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 5
             stuck.append(u)
             continue
         P, feats = r["P"], r["feats"]
-        movable = lambda f: f["owner"] is not None and f["owner"] not in locked
+        movable = lambda f: f["owner"] is not None and f["owner"] not in locked and \
+            not (_is_finger(f) and f["pid"] in locked)      # a finger held by its key
         hits = dict(r["hits"])
         # the worst channel on the way, once the other nets' tracks are in it
         bn = bottleneck(r["path"], feats, net, P.width_of(net), P.min_space, traces)
@@ -400,14 +561,21 @@ def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 5
             continue
         need_here = {}
         fixed_short = []
+        mine_f = {}                                  # this connection's fingers
         for fi, (intr, (ux, uy), at) in hits.items():
             f = feats[fi]
-            if movable(f):
+            if movable(f) and _is_finger(f):
+                # a finger first slides on its own (finger_slide); its die
+                # takes the move only if no legal spot clears the way
+                if f["pid"] not in mine_f or intr > mine_f[f["pid"]][0]:
+                    mine_f[f["pid"]] = (intr, ux, uy, at, f["owner"])
+            elif movable(f):
                 need_here.setdefault(f["owner"], []).append((intr, ux, uy, at))
             else:
                 fixed_short.append((intr, ux, uy, at))
         # a blocker that can't move: the movable one across the channel (the
-        # nearest hit on the other side) takes its share too
+        # nearest hit on the other side) takes its share too -- a part, or a
+        # bond finger (which then has further to slide)
         for intr, ux, uy, at in fixed_short:
             best, bd = None, 1e300
             for owner, lst in need_here.items():
@@ -415,11 +583,23 @@ def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 5
                     if vx * ux + vy * uy < -0.3:           # the other side
                         dd = math.hypot(at2[0] - at[0], at2[1] - at[1])
                         if dd < bd:
-                            best, bd = (owner, vx, vy, at2), dd
+                            best, bd = ("part", owner, vx, vy, at2), dd
+            for pid, (i2, vx, vy, at2, _o) in mine_f.items():
+                if vx * ux + vy * uy < -0.3:
+                    dd = math.hypot(at2[0] - at[0], at2[1] - at[1])
+                    if dd < bd:
+                        best, bd = ("finger", pid, vx, vy, at2), dd
             if best is None or bd > 1500:
                 continue
-            need_here[best[0]].append((intr, best[1], best[2], best[3]))
-        if not need_here:
+            if best[0] == "part":
+                need_here[best[1]].append((intr, best[2], best[3], best[4]))
+            else:
+                i2, vx, vy, at2, o = mine_f[best[1]]
+                mine_f[best[1]] = (i2 + intr, vx, vy, at2, o)
+        for pid, w_ in mine_f.items():
+            if pid not in finger_want or w_[0] > finger_want[pid][0]:
+                finger_want[pid] = w_
+        if not need_here and not mine_f:
             stuck.append(u)
             continue
         for owner, lst in need_here.items():
@@ -435,11 +615,27 @@ def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 5
                 tot[k] = max(tot.get(k, 0.0), intr / max(comp, 0.5))
             for k, v in tot.items():
                 agg[k] = max(agg[k], v)
-        why.append(f"{net} {a}-{b}: " + ", ".join(sorted(need_here)))
+        why.append(f"{net} {a}-{b}: " + ", ".join(sorted(need_here) + sorted(mine_f)))
     moves = {}
     if P is None:
         return {"moves": moves, "why": why, "stuck": stuck}
     sp = P.min_space
+    # bond fingers first: slide each on its own, within the bond rules; the
+    # die takes over the ones that can't (and so moves with all its fingers)
+    for pid, (intr, ux, uy, at, owner) in sorted(finger_want.items(), key=lambda kv: -kv[1][0]):
+        # no max_move cap: the bond length and angle rules bound a finger
+        sl = finger_slide(design, feats, pid, intr + margin, ux, uy, moves, P, sp)
+        if sl is not None:
+            moves[pid] = (round(sl[0]), round(sl[1]))
+            why.append(f"{pid}: finger slid {sl[0]:+.0f}, {sl[1]:+.0f} um within the bond rules")
+            continue
+        why.append(f"{pid}: no legal spot for the finger -- {owner} moves instead")
+        agg = want.setdefault(owner, [0.0, 0.0, 0.0, 0.0])
+        if abs(ux) >= abs(uy):
+            k, comp = (0 if ux > 0 else 1), abs(ux)
+        else:
+            k, comp = (2 if uy > 0 else 3), abs(uy)
+        agg[k] = max(agg[k], intr / max(comp, 0.5))
     for owner, (px, nxm, py, nym) in sorted(want.items(), key=lambda kv: -max(kv[1])):
         dx = (px - nxm)
         dy = (py - nym)
@@ -472,8 +668,9 @@ def plan(design, unrouted, locked=(), max_move: float = 500.0, margin: float = 5
 
 def apply(session, cell_name: str, moves: Dict[str, tuple]) -> dict:
     """Move the instances ``moves`` {ref: (dx, dy)} um; a die takes its wire
-    bonds and bond fingers with it. Call inside the caller's undo step.
-    Returns {"moved": [refs], "bonds"}."""
+    bonds and bond fingers with it. A key "F_<die>_<pin>" slides that bond
+    finger alone (after the parts have moved). Call inside the caller's undo
+    step. Returns {"moved": [refs and finger keys], "bonds", "fingers"}."""
     import types
     from .autoplace_session import _xf
     from .fanout import carry_bonds
@@ -482,7 +679,10 @@ def apply(session, cell_name: str, moves: Dict[str, tuple]) -> dict:
     by = {r.label: r for r in cell.srefs if r.label}
     carried = {}
     out = []
+    slides = {k: v for k, v in moves.items() if str(k).startswith("F_")}
     for ref, (dx, dy) in moves.items():
+        if ref in slides:
+            continue
         r = by.get(ref)
         if r is None or (not dx and not dy):
             continue
@@ -492,4 +692,8 @@ def apply(session, cell_name: str, moves: Dict[str, tuple]) -> dict:
         carried[ref] = (_xf(old), _xf(r), r.cell_name)
         out.append(ref)
     res = carry_bonds(session, cell_name, carried) if carried else {"bonds": 0}
-    return {"moved": out, "bonds": res.get("bonds", 0)}
+    fingers = []
+    if slides:
+        from .bondfit import slide_fingers
+        fingers = slide_fingers(session, cell_name, slides)["moved"]
+    return {"moved": out + fingers, "bonds": res.get("bonds", 0), "fingers": fingers}

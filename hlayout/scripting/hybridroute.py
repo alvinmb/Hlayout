@@ -1389,7 +1389,8 @@ def nudge_and_reroute(session, cell_name, st, routed, mapping, passes=None, max_
         moves = {}
         for ref, (dx, dy) in pl["moves"].items():
             tx, ty = total.get(ref, (0.0, 0.0))
-            if math.hypot(tx + dx, ty + dy) <= max_move + 1e-6:
+            # a bond finger ("F_<die>_<pin>") is bounded by the bond rules, not the cap
+            if str(ref).startswith("F_") or math.hypot(tx + dx, ty + dy) <= max_move + 1e-6:
                 moves[ref] = (dx, dy)
         for w in pl["why"]:
             note("  " + w)

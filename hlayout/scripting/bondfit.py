@@ -62,6 +62,109 @@ def _world_box(f, b):
             max(p[0] for p in pts), max(p[1] for p in pts))
 
 
+def _bond_items(session, cell, pad_layers, blay, route, want=None, tol: float = 2.0):
+    """The bonded dies of ``cell`` and every die-pad-to-finger bond:
+    (dies {ref: {"ref", "pads" {pin: world xy}, "core", "body"}},
+    items [{"die", "pin", "bond", "k" (bond end on the pad), "finger",
+    "ball"}], bonds [every 2-point bond path]). ``want``: just these dies."""
+    lib = session.library
+    dies = {}
+    for r in cell.srefs:
+        if not r.label:
+            continue
+        pads = die_pads(lib, r.cell_name, pad_layers)
+        if not pads:
+            continue
+        f = _xf(r)
+        core = _body_bbox(lib, r.cell_name, skip_layers=set(range(256)) - set(pad_layers))
+        body = _body_bbox(lib, r.cell_name, skip_layers={blay})
+        if not core or not body:
+            continue
+        dies[r.label] = {"ref": r, "pads": {p: f(xy) for p, xy in pads.items()},
+                         "core": _world_box(f, core), "body": _world_box(f, body)}
+    pad_owner = [(lab, p, xy) for lab, d in dies.items() for p, xy in d["pads"].items()]
+
+    def owner(pt):
+        for lab, p, xy in pad_owner:
+            if abs(pt[0] - xy[0]) <= tol and abs(pt[1] - xy[1]) <= tol:
+                return lab, p
+        return None
+
+    bonds = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer == blay
+             and len(sh.points) == 2]
+    balls = [sh for sh in cell.shapes if isinstance(sh, Polygon) and sh.layer == blay]
+    fingers = [sh for sh in cell.shapes if isinstance(sh, Rectangle) and sh.layer in route
+               and not getattr(sh, "pin", "")]
+    items = []
+    for sh in bonds:
+        a, b = tuple(sh.points[0]), tuple(sh.points[1])
+        oa, ob = owner(a), owner(b)
+        if (oa is None) == (ob is None):
+            continue                         # die to die, or no die at all
+        (lab, pin), k = (oa, 0) if oa else (ob, 1)
+        if want is not None and lab not in want:
+            continue
+        land = sh.points[1 - k]
+        fg = next((g for g in fingers if g.bbox()[0] - tol <= land[0] <= g.bbox()[2] + tol
+                   and g.bbox()[1] - tol <= land[1] <= g.bbox()[3] + tol), None)
+        if fg is None:
+            continue
+        ball = None
+        for bl in balls:
+            x0, y0, x1, y1 = bl.bbox()
+            if abs((x0 + x1) / 2.0 - land[0]) <= tol and abs((y0 + y1) / 2.0 - land[1]) <= tol:
+                ball = bl
+                break
+        items.append({"die": lab, "pin": pin, "bond": sh, "k": k, "finger": fg, "ball": ball})
+    return dies, items, bonds
+
+
+def _shift_item(it, dx, dy) -> bool:
+    """Move one bond's finger, its landing end and its ball by (dx, dy)."""
+    dx, dy = int(round(dx)), int(round(dy))
+    if not dx and not dy:
+        return False
+    fg = it["finger"]
+    fg.points = [(px + dx, py + dy) for px, py in fg.points]
+    k = it["k"]
+    pts = list(it["bond"].points)
+    lx, ly = pts[1 - k]
+    pts[1 - k] = (lx + dx, ly + dy)
+    it["bond"].points = pts
+    if it["ball"] is not None:
+        it["ball"].points = [(px + dx, py + dy) for px, py in it["ball"].points]
+    return True
+
+
+def slide_fingers(session, cell_name: str, slides) -> dict:
+    """Move bond fingers on their own -- the die stays -- by the deltas the
+    router's nudge planner chose within the bond rules (nudge.plan, keys
+    "F_<die>_<pin>"): the finger, the bond's landing and its ball move; the
+    die end of the bond stays on its pad. No rule check here (the planner
+    made it). Call inside the caller's undo step. Returns {"moved": [keys]}."""
+    from ..io.techfile import load_bond_rules
+    lib = session.library
+    cell = lib.get_cell(cell_name)
+    br = load_bond_rules(lib)
+    pad_layers = sorted(int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0)
+    blay = int(br.get("layer", -1))
+    if not slides or not pad_layers or blay < 0:
+        return {"moved": []}
+    try:
+        route = set(session._route_layers())
+    except LayoutError:
+        route = set()
+    want = {str(k)[2:].rsplit("_", 1)[0] for k in slides}
+    _dies, items, _bonds = _bond_items(session, cell, pad_layers, blay, route, want)
+    by = {f"F_{it['die']}_{it['pin']}": it for it in items}
+    moved = []
+    for key, (dx, dy) in slides.items():
+        it = by.get(str(key))
+        if it is not None and _shift_item(it, dx, dy):
+            moved.append(str(key))
+    return {"moved": moved}
+
+
 def fit_bonds(session, cell_name: Optional[str] = None, refs=None, passes: int = 4,
               length_step: float = 50.0, angle_step: float = 5.0) -> dict:
     """Move each bonded die's fingers within the bond length and angle
@@ -98,57 +201,7 @@ def fit_bonds(session, cell_name: Optional[str] = None, refs=None, passes: int =
     want = {str(r).strip() for r in refs} if refs else None
     tol = 2.0
 
-    # -- the dies, their pads (world) and their own bodies
-    dies = {}
-    for r in cell.srefs:
-        if not r.label:
-            continue
-        pads = die_pads(lib, r.cell_name, pad_layers)
-        if not pads:
-            continue
-        f = _xf(r)
-        core = _body_bbox(lib, r.cell_name, skip_layers=set(range(256)) - set(pad_layers))
-        body = _body_bbox(lib, r.cell_name, skip_layers={blay})
-        if not core or not body:
-            continue
-        dies[r.label] = {"ref": r, "pads": {p: f(xy) for p, xy in pads.items()},
-                         "core": _world_box(f, core), "body": _world_box(f, body)}
-    pad_owner = [(lab, p, xy) for lab, d in dies.items() for p, xy in d["pads"].items()]
-
-    def owner(pt):
-        for lab, p, xy in pad_owner:
-            if abs(pt[0] - xy[0]) <= tol and abs(pt[1] - xy[1]) <= tol:
-                return lab, p
-        return None
-
-    bonds = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer == blay
-             and len(sh.points) == 2]
-    balls = [sh for sh in cell.shapes if isinstance(sh, Polygon) and sh.layer == blay]
-    fingers = [sh for sh in cell.shapes if isinstance(sh, Rectangle) and sh.layer in route
-               and not getattr(sh, "pin", "")]
-
-    # -- every die-pad-to-finger bond: (die, pin, bond, end on pad, finger, ball)
-    items = []
-    for sh in bonds:
-        a, b = tuple(sh.points[0]), tuple(sh.points[1])
-        oa, ob = owner(a), owner(b)
-        if (oa is None) == (ob is None):
-            continue                         # die to die, or no die at all
-        (lab, pin), k = (oa, 0) if oa else (ob, 1)
-        if want is not None and lab not in want:
-            continue
-        land = sh.points[1 - k]
-        fg = next((g for g in fingers if g.bbox()[0] - tol <= land[0] <= g.bbox()[2] + tol
-                   and g.bbox()[1] - tol <= land[1] <= g.bbox()[3] + tol), None)
-        if fg is None:
-            continue
-        ball = None
-        for bl in balls:
-            x0, y0, x1, y1 = bl.bbox()
-            if abs((x0 + x1) / 2.0 - land[0]) <= tol and abs((y0 + y1) / 2.0 - land[1]) <= tol:
-                ball = bl
-                break
-        items.append({"die": lab, "pin": pin, "bond": sh, "k": k, "finger": fg, "ball": ball})
+    dies, items, bonds = _bond_items(session, cell, pad_layers, blay, route, want)
     if not items:
         return out
 
@@ -226,21 +279,8 @@ def fit_bonds(session, cell_name: Optional[str] = None, refs=None, passes: int =
         return (0.0, 1.0) if dy > 0 else (0.0, -1.0)
 
     def move(it, c):
-        fg = it["finger"]
-        x0, y0, x1, y1 = fg.bbox()
-        ox, oy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-        dx, dy = int(round(c[0] - ox)), int(round(c[1] - oy))
-        if not dx and not dy:
-            return False
-        fg.points = [(px + dx, py + dy) for px, py in fg.points]
-        k = it["k"]
-        pts = list(it["bond"].points)
-        lx, ly = pts[1 - k]
-        pts[1 - k] = (lx + dx, ly + dy)
-        it["bond"].points = pts
-        if it["ball"] is not None:
-            it["ball"].points = [(px + dx, py + dy) for px, py in it["ball"].points]
-        return True
+        x0, y0, x1, y1 = it["finger"].bbox()
+        return _shift_item(it, c[0] - (x0 + x1) / 2.0, c[1] - (y0 + y1) / 2.0)
 
     steps_a = max(1, int(amax // max(angle_step, 0.5)))
     moved = {}                                # id(finger) -> die

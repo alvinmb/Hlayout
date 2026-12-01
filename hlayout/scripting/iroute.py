@@ -923,7 +923,7 @@ def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget,
     tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer in (la, lb)
               and not getattr(sh, "pin", "")]
     tgeo = [(sh, shape_to_shapely(sh)) for sh in tracks]
-    on_part, pinned = {}, set()
+    on_part, on_pid, pinned = {}, {}, set()
     for f in feats:
         if f["owner"] is None or f["kind"] != "pad":
             continue
@@ -936,6 +936,8 @@ def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget,
                     pinned.add(f["owner"])
                 else:
                     on_part.setdefault(f["owner"], set()).add(rid)
+                    if f.get("pid"):                 # a bond finger may slide alone
+                        on_pid.setdefault(f["pid"], set()).add(rid)
     # the user's say: fixed parts, parts carrying a fixed route, and -- when
     # anything is marked movable -- every part not marked
     held_routes = {rid for k, rid in hold if k == "route"}
@@ -957,7 +959,8 @@ def _nudge(session, name, s, mode, deadline, on_line, cancel, time_budget,
     if time.time() > deadline - 1.0:
         return {"why": "out of time"}
     clr = float(session._rules_with_drc(session.freerouting_rules()).get("clearance", 150))
-    take_out = sorted({rid for ref in moves for rid in on_part.get(ref, ())})
+    take_out = sorted({rid for ref in moves for rid in on_part.get(ref, ())}
+                      | {rid for k in moves for rid in on_pid.get(k, ())})
     steps = [("remove", rid) for rid in take_out] + [("move", {r: list(v) for r, v in moves.items()})]
     with _sandbox(session, name):
         _replay(session, name, steps)

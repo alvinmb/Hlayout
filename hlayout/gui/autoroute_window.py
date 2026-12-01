@@ -623,7 +623,8 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         moves = {}
         for r, (dx, dy) in pl["moves"].items():
             tx, ty = N["total"].get(r, (0.0, 0.0))
-            if (tx + dx) ** 2 + (ty + dy) ** 2 <= cap * cap + 1e-6:
+            # a bond finger ("F_<die>_<pin>") is bounded by the bond rules, not the cap
+            if str(r).startswith("F_") or (tx + dx) ** 2 + (ty + dy) ** 2 <= cap * cap + 1e-6:
                 moves[r] = (dx, dy)
         for w in pl["why"]:
             self._say("  " + w)

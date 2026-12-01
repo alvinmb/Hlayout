@@ -5,6 +5,7 @@
 """Part locks and the router's nudge pass (scripting.nudge): a gap a hair
 too narrow for a track is opened by moving the unlocked parts either side;
 locked parts never move; the move cap holds; the nudged board routes."""
+import math
 import os
 import sys
 
@@ -120,3 +121,101 @@ def test_nudge_never_opens_a_way_between_two_connected_parts():
     d["components"][1]["pinA"]["net"] = "P"           # C2.A on C1.A's net
     pl = NG.plan(d, [{"net": "N", "from": "A", "to": "B"}])
     assert not pl["moves"] and any("connected" in w for w in pl["why"])
+
+
+# --- bond fingers slide on their own -------------------------------------------
+
+def _fanned_die():
+    from test_fanout import _die_board
+    s = _die_board()
+    s.fan_out_die_bonds(fit=False)
+    return s
+
+
+def _finger_of(s, key):
+    from hlayout.scripting import bondfit as BF
+    from hlayout.io.techfile import load_bond_rules
+    br = load_bond_rules(s.library)
+    _d, items, _b = BF._bond_items(s, s.cell, [58], int(br["layer"]), set(s._route_layers()))
+    return next(it for it in items if f"F_{it['die']}_{it['pin']}" == key)
+
+
+def test_slide_fingers_moves_the_finger_bond_end_and_ball_not_the_die():
+    from hlayout.scripting import bondfit as BF
+    s = _fanned_die()
+    it = _finger_of(s, "F_U1_7")
+    fb = it["finger"].bbox()
+    pad_end = tuple(it["bond"].points[it["k"]])
+    land = tuple(it["bond"].points[1 - it["k"]])
+    others = {id(sh): sh.bbox() for sh in s.cell.shapes if sh is not it["finger"]
+              and sh is not it["bond"] and sh is not it["ball"]}
+    r = BF.slide_fingers(s, s.current_cell_name, {"F_U1_7": (200, -100)})
+    assert r["moved"] == ["F_U1_7"]
+    nb = it["finger"].bbox()
+    assert (nb[0] - fb[0], nb[1] - fb[1]) == (200, -100)
+    assert tuple(it["bond"].points[it["k"]]) == pad_end            # die end stays
+    assert tuple(it["bond"].points[1 - it["k"]]) == (land[0] + 200, land[1] - 100)
+    assert all(sh.bbox() == bb for sh in s.cell.shapes if id(sh) in others
+               for bb in [others[id(sh)]])
+
+
+def test_apply_slides_a_finger_key_and_the_reverse_puts_it_back():
+    from hlayout.scripting import nudge as NG
+    s = _fanned_die()
+    it = _finger_of(s, "F_U1_2")
+    fb = it["finger"].bbox()
+    r = NG.apply(s, s.current_cell_name, {"F_U1_2": (-150.0, 0.0)})
+    assert r["fingers"] == ["F_U1_2"] and "U1" not in r["moved"]
+    assert it["finger"].bbox()[0] == fb[0] - 150
+    NG.apply(s, s.current_cell_name, {"F_U1_2": (150.0, 0.0)})
+    assert it["finger"].bbox() == fb
+
+
+def test_finger_slide_keeps_the_bond_rules():
+    from hlayout.scripting import hybridroute as H
+    from hlayout.scripting import nudge as NG
+    s = _fanned_die()
+    d, _m = H.export_design(s, layers=2, keep_existing=True)
+    feats = NG.features(d)
+    P = NG.SR.ShapeProblem(d)
+    f = next(x for x in feats if x.get("pid") == "F_U1_7")
+    for ux, uy in ((0.0, 1.0), (0.0, -1.0)):
+        sl = NG.finger_slide(d, feats, "F_U1_7", 300.0, ux, uy, {}, P, P.min_space)
+        assert sl is not None
+        assert sl[0] * ux + sl[1] * uy >= 300 - 1e-6
+        die = d["dies"][0]
+        w = next(w for w in d["wires"] if w["to"]["pad"] == "F_U1_7")
+        pad = next(q for q in die["pads"] if q["id"] == w["from"]["pad"])
+        px = die["origin"]["x"] + pad["position"]["x"]
+        py = die["origin"]["y"] + pad["position"]["y"]
+        cx = (f["rect"][0] + f["rect"][2]) / 2 + sl[0]
+        cy = (f["rect"][1] + f["rect"][3]) / 2 + sl[1]
+        bw = d["rules"]["bondWire"]
+        ln = math.hypot(cx - px, cy - py)
+        assert bw["minLengthUm"] - 1 <= ln <= bw["maxLengthUm"] + 1
+        # pad 7 is on the right side: the bond leaves within the angle of +x
+        ang = math.degrees(math.atan2(abs(cy - py), cx - px))
+        assert ang <= bw["maxAngleDeg"] + 0.5
+    # asked to move further than any legal spot allows: no slide
+    assert NG.finger_slide(d, feats, "F_U1_7", 50000.0, 0.0, 1.0, {}, P, P.min_space) is None
+
+
+def test_plan_slides_a_finger_before_moving_its_die(monkeypatch):
+    """A finger in the way is slid on its own; the die doesn't move."""
+    from hlayout.scripting import hybridroute as H
+    from hlayout.scripting import nudge as NG
+    s = _fanned_die()
+    d, _m = H.export_design(s, layers=2, keep_existing=True)
+    feats = NG.features(d)
+    fi = next(i for i, x in enumerate(feats) if x.get("pid") == "F_U1_7")
+    r = feats[fi]["rect"]
+    fake = {"path": [((r[0] + r[2]) / 2, r[1] - 100)], "feats": feats,
+            "P": NG.SR.ShapeProblem(d), "hits": {fi: (250.0, (0.0, 1.0), ((r[0] + r[2]) / 2, r[1] - 100))}}
+    monkeypatch.setattr(NG, "blockers", lambda *a, **k: fake)
+    monkeypatch.setattr(NG, "bottleneck", lambda *a, **k: None)
+    pl = NG.plan(d, [{"net": "NX", "from": "A", "to": "B"}])
+    assert "F_U1_7" in pl["moves"] and "U1" not in pl["moves"]
+    assert pl["moves"]["F_U1_7"][1] >= 250
+    # the die locked: its fingers stay too
+    pl2 = NG.plan(d, [{"net": "NX", "from": "A", "to": "B"}], locked={"U1"})
+    assert not pl2["moves"]
