@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Alvin Brown
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Top View tool -- Tools > Top View...
+"""Top View tool -- Documentation > Top View...
 
 Same layout as the Extract Netlist window: a layer table (Layers-panel
 style) with one Show checkbox per layer and its role in the stack, then
@@ -448,7 +448,7 @@ class TopViewWindow(tk.Toplevel):
 
 
 def open_topview_window(app):
-    """Tools > Top View... . One window per App: calling again brings the
+    """Documentation > Top View... . One window per App: calling again brings the
     existing one to the front, reloaded from the design."""
     win = getattr(app, "_topview_window", None)
     if win is not None and win.winfo_exists():

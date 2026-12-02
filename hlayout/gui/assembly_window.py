@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Alvin Brown
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Assembly Drawing tool -- Tools > Assembly Drawing...
+"""Assembly Drawing tool -- Documentation > Assembly Drawing...
 
 One window that drives Session.generate_assembly_drawing(): the drawing
 sheet and title block, the top view (scale picked automatically or
@@ -441,7 +441,7 @@ class AssemblyWindow(tk.Toplevel):
 
 
 def open_assembly_window(app):
-    """Tools > Assembly Drawing... . One window per App: calling again
+    """Documentation > Assembly Drawing... . One window per App: calling again
     brings the existing one to the front, reloaded from the design."""
     win = getattr(app, "_assembly_window", None)
     if win is not None and win.winfo_exists():

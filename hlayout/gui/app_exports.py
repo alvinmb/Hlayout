@@ -180,7 +180,7 @@ class ExportsMixin:
         self.status.set(f"Pick and place: {len(t['rows'])} part(s) written to {path}")
 
     def export_freecad_macro(self):
-        """File > Export to FreeCAD (3D Macro)...: write a .FCMacro that
+        """Documentation > Export to FreeCAD (3D Macro)...: write a .FCMacro that
         rebuilds the current cell as a 3D solid stack when run inside
         FreeCAD. Layer thicknesses / component 3D come from the design's
         tech-params, else the role heuristic. Needs shapely.
@@ -269,7 +269,7 @@ class ExportsMixin:
             written)
 
     def build_component_library_macro(self):
-        """File > Build 3D Component Library...: write a .FCMacro
+        """Documentation > Build 3D Component Library...: write a .FCMacro
         that, run inside FreeCAD, builds a small library of generic 3D
         component bodies (ceramic chip capacitors, a 20-pin metal
         package, the SOT-23/323/89/223/14/16/18 package family, and
@@ -649,12 +649,12 @@ class ExportsMixin:
         win.bind("<Escape>", lambda e: win.destroy())
 
     def show_topview_dialog(self):
-        """Tools > Top View...: opens the layer-table Top View window
+        """Documentation > Top View...: opens the layer-table Top View window
         (hlayout.gui.topview_window). Kept by name for scripts/MCP."""
         return open_topview_window(self)
 
     def show_assembly_dialog(self):
-        """Tools > Assembly Drawing...: opens the assembly drawing window
+        """Documentation > Assembly Drawing...: opens the assembly drawing window
         (hlayout.gui.assembly_window) -- sheet, title block, scaled top
         view and pin/resistor tables in one cell. Kept by name for
         scripts/MCP."""

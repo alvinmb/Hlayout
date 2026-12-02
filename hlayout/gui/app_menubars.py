@@ -94,15 +94,8 @@ class MenuBarsMixin:
         filem.add_command(label="Gerber Export Sets...", command=lambda: open_gerber_batch_window(self))
         filem.add_command(label="DXF Export Sets...", command=lambda: open_dxf_batch_window(self))
         filem.add_command(label="Export Pick and Place...", command=self.export_pick_and_place)
-        filem.add_command(label="Export to FreeCAD (3D Macro)...", command=self.export_freecad_macro)
-        filem.add_command(label="3D View in SolidCraft...",
-                          command=lambda: __import__("hlayout.gui.solidcraft_window",
-                                                     fromlist=["x"]).open_solidcraft_window(self))
-        filem.add_command(label="Build 3D Component Library...",
-                          command=self.build_component_library_macro)
         filem.add_command(label="Component Library Manager...",
                           command=lambda: open_component_library_window(self))
-        filem.add_command(label="Print...", command=self.print_current_view, accelerator="Ctrl+P")
         filem.add_separator()
         filem.add_command(label="Exit", command=self._on_quit)
 
@@ -240,9 +233,49 @@ class MenuBarsMixin:
 
         # --- Tools: scripting utilities -----------------------------------
         toolsm = add_menu("Tools")
+        # in design-flow order (Start Here: The Design Process): netlist and
+        # resistors, the header and I/O pads, placing and bonding, routing,
+        # the dielectric, checks, artwork; the scripting tools last
+        toolsm.add_command(label="Read Netlist...", command=self.read_netlist)
+        toolsm.add_command(
+            label="Thick-Film Resistor Designer...",
+            command=lambda: open_resistor_designer(self),
+        )
+        toolsm.add_separator()
+        toolsm.add_command(label="Header Pinout...",
+                          command=lambda: __import__("hlayout.gui.header_pinout_window",
+                          fromlist=["x"]).open_header_pinout_window(self))
+        toolsm.add_command(label="Assign I/O Pads...", command=self.assign_io_pads)
+        toolsm.add_command(label="Bond Header Pins...", command=self.bond_header)
+        toolsm.add_separator()
+        toolsm.add_command(label="Auto Place...",
+                           command=lambda: __import__("hlayout.gui.autoplace_window",
+                                                      fromlist=["x"]).open_autoplace_window(self))
+        toolsm.add_command(label="Fan Out Die Bonds...", command=self.fan_out_die_bonds)
+        toolsm.add_command(label="Fit Bonds to Nets", command=self.fit_bonds)
+        toolsm.add_command(label="Remove Unused Bonds...", command=self.remove_unused_bonds)
+        toolsm.add_separator()
+        toolsm.add_command(label="Count SLIs", command=self.count_slis)
+        # one autorouter: the chip-and-wire hybrid router (the Freerouting
+        # window is no longer on the menu; FREEROUTE still runs it)
+        toolsm.add_command(label="Autoroute...",
+                           command=lambda: __import__("hlayout.gui.autoroute_window",
+                                                      fromlist=["x"]).open_autoroute_window(self))
+        toolsm.add_command(label="Unroute All", command=self.unroute_all)
+        toolsm.add_command(label="Fix Vias...", command=self.fix_vias)
+        toolsm.add_separator()
+        toolsm.add_command(label="Generate Dielectric Fill...", command=self.show_dielectric_dialog)
+        toolsm.add_command(label="Remove Dielectric Fill", command=self.remove_dielectric_fill)
+        toolsm.add_separator()
+        toolsm.add_command(label="DRC...", command=lambda: open_drc_window(self))
+        toolsm.add_command(label="Extract Netlist...", command=lambda: open_netlist_window(self))
+        toolsm.add_command(label="Thermal Analysis...", command=lambda: open_thermal_window(self))
+        toolsm.add_separator()
+        toolsm.add_command(label="Mask Operations...", command=self.show_mask_op_dialog)
+        toolsm.add_command(label="Mask Operation Batch...", command=lambda: open_maskop_batch_window(self))
+        toolsm.add_separator()
         toolsm.add_command(label="Script Console", command=self._show_console_tab)
         toolsm.add_command(label="Run Script File...", command=self.run_script_file)
-        toolsm.add_separator()
         toolsm.add_command(label="Command Bar", command=lambda: self.cmd_entry.focus_set())
         # Start/stop the MCP bridge (what lets Claude's MCP server drive
         # this window). A checkbutton so the menu also shows whether
@@ -250,40 +283,21 @@ class MenuBarsMixin:
         self.mcp_var = tk.BooleanVar(value=getattr(self, "_mcp_bridge", None) is not None)
         toolsm.add_checkbutton(label="MCP Server (Claude)", variable=self.mcp_var,
                                command=self.toggle_mcp_bridge)
-        toolsm.add_separator()
-        toolsm.add_command(
-            label="Thick-Film Resistor Designer...",
-            command=lambda: open_resistor_designer(self),
-        )
-        toolsm.add_command(label="Mask Operations...", command=self.show_mask_op_dialog)
-        toolsm.add_command(label="Mask Operation Batch...", command=lambda: open_maskop_batch_window(self))
-        toolsm.add_command(label="Top View...", command=lambda: open_topview_window(self))
-        toolsm.add_command(label="Assembly Drawing...", command=lambda: open_assembly_window(self))
-        toolsm.add_command(label="DRC...", command=lambda: open_drc_window(self))
-        toolsm.add_command(label="Extract Netlist...", command=lambda: open_netlist_window(self))
-        toolsm.add_command(label="Read Netlist...", command=self.read_netlist)
-        toolsm.add_command(label="Auto Place...",
-                           command=lambda: __import__("hlayout.gui.autoplace_window",
-                                                      fromlist=["x"]).open_autoplace_window(self))
-        # one autorouter: the chip-and-wire hybrid router (the Freerouting
-        # window is no longer on the menu; FREEROUTE still runs it)
-        toolsm.add_command(label="Autoroute...",
-                           command=lambda: __import__("hlayout.gui.autoroute_window",
-                                                      fromlist=["x"]).open_autoroute_window(self))
-        toolsm.add_command(label="Unroute All", command=self.unroute_all)
-        toolsm.add_command(label="Count SLIs", command=self.count_slis)
-        toolsm.add_command(label="Thermal Analysis...", command=lambda: open_thermal_window(self))
-        toolsm.add_command(label="Generate Dielectric Fill...", command=self.show_dielectric_dialog)
-        toolsm.add_command(label="Remove Dielectric Fill", command=self.remove_dielectric_fill)
-        toolsm.add_command(label="Remove Unused Bonds...", command=self.remove_unused_bonds)
-        toolsm.add_command(label="Bond Header Pins...", command=self.bond_header)
-        toolsm.add_command(label="Fan Out Die Bonds...", command=self.fan_out_die_bonds)
-        toolsm.add_command(label="Fit Bonds to Nets", command=self.fit_bonds)
-        toolsm.add_command(label="Assign I/O Pads...", command=self.assign_io_pads)
-        toolsm.add_command(label="Header Pinout...",
-                          command=lambda: __import__("hlayout.gui.header_pinout_window",
-                          fromlist=["x"]).open_header_pinout_window(self))
-        toolsm.add_command(label="Fix Vias...", command=self.fix_vias)
+
+        # --- Documentation: everything that makes drawings, renders or
+        #     printouts of the design (nothing here changes the layout) -----
+        docm = add_menu("Documentation")
+        docm.add_command(label="Assembly Drawing...", command=lambda: open_assembly_window(self))
+        docm.add_command(label="Top View...", command=lambda: open_topview_window(self))
+        docm.add_separator()
+        docm.add_command(label="Export to SolidCraft...",
+                         command=lambda: __import__("hlayout.gui.solidcraft_window",
+                                                    fromlist=["x"]).open_solidcraft_window(self))
+        docm.add_command(label="Export to FreeCAD (3D Macro)...", command=self.export_freecad_macro)
+        docm.add_command(label="Build 3D Component Library...",
+                         command=self.build_component_library_macro)
+        docm.add_separator()
+        docm.add_command(label="Print...", command=self.print_current_view, accelerator="Ctrl+P")
 
         # --- Help ----------------------------------------------------------
         helpm = add_menu("Help")

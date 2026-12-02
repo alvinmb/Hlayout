@@ -229,7 +229,7 @@ def _top_view_kwargs(library, design_cell, out_cell, scale, st):
     tv = load_topview_settings(library)
     result_layer = int(tv.get("result_layer", -1))
     if result_layer < 0:
-        raise LayoutError("no Top View result layer set -- pick one in Tools > Top View...")
+        raise LayoutError("no Top View result layer set -- pick one in Documentation > Top View...")
     excluded = list(tv.get("excluded") or [])
     if result_layer not in excluded:
         excluded.append(result_layer)

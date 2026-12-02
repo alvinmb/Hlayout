@@ -147,7 +147,7 @@ def test_helpers():
 
 
 
-# --- Tools > Assembly Drawing... window ---------------------------------------
+# --- Documentation > Assembly Drawing... window ---------------------------------------
 
 def _gui_app():
     tk = pytest.importorskip("tkinter")
@@ -201,10 +201,10 @@ def test_assembly_window_reports_bad_entries():
         app.destroy()
 
 
-def test_tools_menu_has_assembly_drawing():
+def test_documentation_menu_has_assembly_drawing():
     app = _gui_app()
     try:
-        tools = dict(app._top_menus)["Tools"]
+        tools = dict(app._top_menus)["Documentation"]
         labels = [tools.entrycget(i, "label") for i in range(tools.index("end") + 1)
                   if tools.type(i) == "command"]
         assert "Assembly Drawing..." in labels

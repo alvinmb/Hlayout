@@ -13,7 +13,7 @@ import pytest
 tk = pytest.importorskip("tkinter")
 from tkinter import ttk
 
-EXPECTED_TOP_LEVEL = ["File", "Setup", "View", "Create", "Edit", "Tools", "Help"]
+EXPECTED_TOP_LEVEL = ["File", "Setup", "View", "Create", "Edit", "Tools", "Documentation", "Help"]
 
 
 def _make_app():
@@ -2101,5 +2101,22 @@ def test_drc_violations_are_shown_on_the_layout():
         win.destroy()
         app.update()
         assert app.canvas.issue_markers == []
+    finally:
+        app.destroy()
+
+
+def test_documentation_generators_are_on_the_documentation_menu_only():
+    # drawings, renders and printouts: one Documentation menu, not File / Tools
+    docs = ("Assembly Drawing...", "Top View...", "Export to SolidCraft...",
+            "Export to FreeCAD (3D Macro)...", "Build 3D Component Library...", "Print...")
+    app = _make_app()
+    try:
+        dm = _submenu_labels(app, "Documentation")
+        file_, tools = _submenu_labels(app, "File"), _submenu_labels(app, "Tools")
+        for label in docs:
+            assert label in dm
+            assert label not in file_ and label not in tools
+        assert "Gerber Export Sets..." in file_ and "Export Pick and Place..." in file_
+        assert _submenu_labels(app, "Help")[-1] == "About HLayout"
     finally:
         app.destroy()

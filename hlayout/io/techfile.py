@@ -832,7 +832,7 @@ def save_io_pad_rules(library: Library, rules: dict) -> None:
     library.tech_params[IO_PAD_RULES_KEY] = json.dumps(out)
 
 
-# --- Top View settings (Tools > Top View...) ---------------------------------
+# --- Top View settings (Documentation > Top View...) ---------------------------------
 #
 # Everything the Top View window asks for, saved with the design so the
 # next run (window, or TOPVIEW with no arguments) starts from the same

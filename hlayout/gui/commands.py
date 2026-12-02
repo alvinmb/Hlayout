@@ -168,7 +168,7 @@ Files:
                                        deliberately opt-in and layer-scoped, since an
                                        ordinary part's own 2-terminal pins are ALSO
                                        pin-tagged and would otherwise clutter every part.
-                                       Same as File > Print...
+                                       Same as Documentation > Print...
     MERGE <lib1.gds> <lib2.gds> <lib3.gds> [library_name]
                                        combine every cell from lib1 and lib2 into a
                                        new file lib3 -- a plain file-to-file operation,
@@ -349,7 +349,7 @@ Attached libraries:
                                        build the current cell as a 3D model in
                                        SolidCraft through its MCP server (window=1:
                                        open it and build in front of you); export=
-                                       also writes a 3D file. File > 3D View in
+                                       also writes a 3D file. Documentation > Export to
                                        SolidCraft... does it in the background
     HYBRID IMPORT <file.routed.json> [cell=<name>] [fill=0|1] | HYBRID BONDS [<file.csv>]
                                        chip-and-wire router result: IMPORT draws its
@@ -606,7 +606,7 @@ to its stroked-outline polygon first; requires the shapely package):
                                        cell defaults to the current cell; also
                                        available as Session.convert_rects_to_outline()
     TOPVIEW                            rebuild the top view with the settings
-                                       saved in Tools > Top View...
+                                       saved in Documentation > Top View...
     TOPVIEW result=<layer> [layers=<n,n,...>] [exclude=<n,n,...>] [hatch=<dbu>]
             [width=<dbu>] [cell=<name>] [out=<cellname>] [flatten=0|1]
             [simplify=<dbu>] [refdes=0|1] [refdes_height=<dbu>]
@@ -672,7 +672,7 @@ to its stroked-outline polygon first; requires the shapely package):
                                        behaviour instead; width=<dbu> sets the
                                        drawn outline width (default 100 =
                                        0.1mm); writes Path shapes, not filled
-                                       polygons -- also Tools > Top View... and
+                                       polygons -- also Documentation > Top View... and
                                        Session.mask_op_top_view()
 
 Design Rule Check (DRC -- single-layer and between-layer geometric checks;
@@ -2031,7 +2031,7 @@ class CommandInterpreter:
                  "[hatch=<dbu>] [hatch_angle=<deg>[,<deg>]] [width=<dbu>] [cell=<name>] "
                  "[out=<cellname>] [flatten=0|1] [simplify=<dbu>] [refdes=0|1] "
                  "[refdes_height=<dbu>]   "
-                 "(TOPVIEW alone = the settings saved in Tools > Top View...)")
+                 "(TOPVIEW alone = the settings saved in Documentation > Top View...)")
         if not args:
             from ..io.techfile import load_topview_settings
             try:

@@ -834,7 +834,7 @@ class DrawingsMixin:
         st = load_topview_settings(self.library)
         st.update(overrides)
         if int(st.get("result_layer", -1)) < 0:
-            raise LayoutError("no Top View result layer set -- pick one in Tools > Top View...")
+            raise LayoutError("no Top View result layer set -- pick one in Documentation > Top View...")
         kwargs = {"out_cell": st["out_cell"], "flatten": bool(st["flatten"]),
                   "line_width": float(st["line_width_um"])}
         excluded = list(st.get("excluded") or [])
