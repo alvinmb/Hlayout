@@ -520,10 +520,13 @@ class MenuBarsMixin:
         self._ir_widgets["prev"] = btn("< Route", act(tool.prev_alt))
         self._ir_widgets["next"] = btn("Route >", act(tool.next_alt))
 
-        self.iroute_mode_var = tk.StringVar(value=tool.mode)
-        self.iroute_collide_var = tk.StringVar(value=tool.collide)
-        self.iroute_advance_var = tk.BooleanVar(value=tool.auto_advance)
-        self.iroute_rip_var = tk.BooleanVar(value=tool.rip_mode)
+        # one set of variables, shared by this row and the floating panel
+        if getattr(self, "iroute_mode_var", None) is None:
+            self.iroute_mode_var = tk.StringVar(value=tool.mode)
+            self.iroute_collide_var = tk.StringVar(value=tool.collide)
+            self.iroute_advance_var = tk.BooleanVar(value=tool.auto_advance)
+            self.iroute_rip_var = tk.BooleanVar(value=tool.rip_mode)
+            self.iroute_panel_var = tk.BooleanVar(value=self._iroute_panel_wanted())
 
         def on_mode(_e=None):
             if self.iroute_mode_var.get() != tool.mode:
@@ -569,12 +572,18 @@ class MenuBarsMixin:
                         command=on_advance).pack(side="left", padx=(8, 2))
         ttk.Checkbutton(bar, text="Rip Up", variable=self.iroute_rip_var,
                         command=on_rip).pack(side="left", padx=(2, 8))
+        ttk.Checkbutton(bar, text="Panel", variable=self.iroute_panel_var,
+                        command=self._iroute_panel_toggled).pack(side="left", padx=(0, 8))
         btn("Count SLIs", self.count_slis)
 
         def leave():
             self.mode_var.set("select")
             self._on_mode_change()
         btn("Done", leave)
+        self._iroute_on = {"mode": on_mode, "collide": on_collide, "advance": on_advance,
+                           "rip": on_rip, "leave": leave, "act": act}
+        if self.iroute_panel_var.get():
+            self._open_iroute_panel()
         self._sync_iroute_bar()
 
     def _sync_iroute_bar(self):
@@ -605,8 +614,203 @@ class MenuBarsMixin:
             for k, b in wd.items():
                 b.state(["!disabled"] if on.get(k, True) else ["disabled"])
             wd["accept"].configure(text="Accept Part" if tool.partial else "Accept")
+            pw = getattr(self, "_ir_panel_widgets", None) or {}
+            if pw and next(iter(pw.values())).winfo_exists():
+                for k, b in pw.items():
+                    b.state(["!disabled"] if on.get(k, True) else ["disabled"])
+                pw["accept"].configure(text="Accept Part" if tool.partial else "Accept")
+                mv = tool._names(tool.movable) if tool.movable else "--"
+                fx = tool._names(tool.fixed) if tool.fixed else "--"
+                self._ir_panel_marks.set(f"May move: {mv}\nFixed: {fx}")
+                self._ir_panel_status.set(tool.left())
         except Exception:
             pass
+
+    # --- Interactive Route: the floating panel ----------------------------
+    #: app setting keys: panel shown (bool) and where it was ("+x+y")
+    IROUTE_PANEL_KEY = "iroute_panel"
+    IROUTE_PANEL_POS_KEY = "iroute_panel_pos"
+
+    def _iroute_panel_wanted(self) -> bool:
+        try:
+            from ..io.app_settings import get_setting
+            v = get_setting(self.IROUTE_PANEL_KEY)
+        except Exception:
+            v = None
+        return True if v is None else bool(v)
+
+    def _iroute_panel_toggled(self):
+        on = bool(self.iroute_panel_var.get())
+        try:
+            from ..io.app_settings import set_setting
+            set_setting(self.IROUTE_PANEL_KEY, on)
+        except Exception:
+            pass
+        if on:
+            self._open_iroute_panel()
+        else:
+            self._close_iroute_panel()
+        self.canvas.focus_set()
+
+    def _open_iroute_panel(self):
+        """The Interactive Route options in a small window of their own that
+        floats over the layout: drag it by its title bar wherever it is in
+        the way least; it opens there again next time. Closing it (x)
+        unticks Panel on the context row."""
+        tool = self.canvas.iroute_tool
+        if tool is None:
+            return
+        win = getattr(self, "_ir_panel", None)
+        if win is not None and win.winfo_exists():
+            win.deiconify()
+            win.lift()
+            self._sync_iroute_bar()
+            return
+        from .iroute_tool import MODES, COLLIDE
+        on = self._iroute_on
+        act = on["act"]
+        win = tk.Toplevel(self)
+        self._ir_panel = win
+        win.title("Interactive Route")
+        win.transient(self)
+        win.resizable(False, False)
+        if sys.platform == "win32":
+            try:
+                win.attributes("-toolwindow", True)
+            except tk.TclError:
+                pass
+        f = ttk.Frame(win, padding=6)
+        f.pack(fill="both", expand=True)
+        W = 11
+        pw = {}
+
+        def b(parent, key, text, cmd, r, c, span=1):
+            x = ttk.Button(parent, text=text, command=cmd, width=W)
+            x.grid(row=r, column=c, columnspan=span, sticky="ew", padx=1, pady=1)
+            if key:
+                pw[key] = x
+            return x
+
+        route = ttk.LabelFrame(f, text="Route", padding=4)
+        route.grid(row=0, column=0, sticky="ew")
+        b(route, "accept", "Accept", act(tool.accept), 0, 0)
+        b(route, "reject", "Reject", act(tool.escape), 0, 1)
+        b(route, "prev", "< Route", act(tool.prev_alt), 1, 0)
+        b(route, "next", "Route >", act(tool.next_alt), 1, 1)
+        b(route, None, "Width...", act(tool.ask_width), 2, 0)
+        b(route, "drop", "Drop Waypt", act(tool.drop_waypoint), 2, 1)
+        b(route, "hand", "By Hand", act(tool.hand_off), 3, 0)
+
+        opts = ttk.LabelFrame(f, text="Options", padding=4)
+        opts.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        ttk.Label(opts, text="Layers:").grid(row=0, column=0, sticky="w")
+        mc = ttk.Combobox(opts, textvariable=self.iroute_mode_var, width=8, state="readonly",
+                          values=list(MODES))
+        mc.grid(row=0, column=1, sticky="ew", pady=1)
+        mc.bind("<<ComboboxSelected>>", on["mode"])
+        ttk.Label(opts, text="Collide:").grid(row=1, column=0, sticky="w")
+        cc = ttk.Combobox(opts, textvariable=self.iroute_collide_var, width=8, state="readonly",
+                          values=list(COLLIDE))
+        cc.grid(row=1, column=1, sticky="ew", pady=1)
+        cc.bind("<<ComboboxSelected>>", on["collide"])
+        ttk.Label(opts, text="Max move (um):").grid(row=2, column=0, sticky="w")
+        from ..scripting import hybridroute as H
+        self._ir_max_var = tk.StringVar(
+            value=f"{float(H.load_settings(self.session.library).get('nudge_max', 500.0)):g}")
+        sp = ttk.Spinbox(opts, from_=0, to=5000, increment=50, width=8,
+                         textvariable=self._ir_max_var)
+        sp.grid(row=2, column=1, sticky="ew", pady=1)
+
+        def set_max(_e=None):
+            try:
+                v = max(0.0, float(self._ir_max_var.get()))
+            except ValueError:
+                return
+            H.save_settings(self.session.library, {"nudge_max": v})
+            tool._again()
+            self.canvas.focus_set()
+        sp.configure(command=set_max)
+        sp.bind("<Return>", lambda e: (set_max(), "break")[1])   # not Accept
+        sp.bind("<FocusOut>", lambda e: set_max())
+        ttk.Checkbutton(opts, text="Auto-advance", variable=self.iroute_advance_var,
+                        command=on["advance"]).grid(row=3, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(opts, text="Rip Up", variable=self.iroute_rip_var,
+                        command=on["rip"]).grid(row=4, column=0, columnspan=2, sticky="w")
+
+        marks = ttk.LabelFrame(f, text="What may move (Alt+click)", padding=4)
+        marks.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self._ir_panel_marks = tk.StringVar(value="May move: --\nFixed: --")
+        ttk.Label(marks, textvariable=self._ir_panel_marks, justify="left",
+                  wraplength=190).grid(row=0, column=0, columnspan=2, sticky="w")
+        b(marks, "clear", "Clear Marks", act(tool.clear_marks), 1, 0, 2)
+
+        bottom = ttk.Frame(f)
+        bottom.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        self._ir_panel_status = tk.StringVar(value="")
+        ttk.Label(bottom, textvariable=self._ir_panel_status).grid(row=0, column=0, columnspan=2,
+                                                                  sticky="w")
+        b(bottom, None, "Count SLIs", self.count_slis, 1, 0)
+        b(bottom, None, "Done", on["leave"], 1, 1)
+        self._ir_panel_widgets = pw
+
+        # where it was last time, kept on the screen
+        pos = None
+        try:
+            from ..io.app_settings import get_setting
+            pos = get_setting(self.IROUTE_PANEL_POS_KEY)
+        except Exception:
+            pass
+        win.update_idletasks()
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            x, y = int(pos[0]), int(pos[1])
+        else:
+            x = self.winfo_rootx() + self.winfo_width() - win.winfo_reqwidth() - 40
+            y = self.winfo_rooty() + 120
+        x = min(max(0, x), max(0, win.winfo_screenwidth() - win.winfo_reqwidth()))
+        y = min(max(0, y), max(0, win.winfo_screenheight() - win.winfo_reqheight() - 40))
+        win.geometry(f"+{x}+{y}")
+        win.protocol("WM_DELETE_WINDOW", self._iroute_panel_closed)
+
+        def moved(e):
+            if e.widget is not win:
+                return
+            job = getattr(self, "_ir_pos_job", None)
+            if job:
+                self.after_cancel(job)
+            self._ir_pos_job = self.after(600, self._remember_iroute_panel)
+        win.bind("<Configure>", moved)
+        # the tool's keys (M, S, Tab, Esc, Enter...) still reach the canvas
+        win.bind("<Escape>", lambda e: (tool.escape(), self.canvas.focus_set()))
+        win.bind("<Return>", lambda e: (tool.accept(), self.canvas.focus_set()))
+        self._sync_iroute_bar()
+        self.canvas.focus_set()
+
+    def _remember_iroute_panel(self):
+        win = getattr(self, "_ir_panel", None)
+        if win is None or not win.winfo_exists():
+            return
+        try:
+            from ..io.app_settings import set_setting
+            set_setting(self.IROUTE_PANEL_POS_KEY, [win.winfo_rootx(), win.winfo_rooty()])
+        except Exception:
+            pass
+
+    def _iroute_panel_closed(self):
+        """The panel's own close box: hide it and untick Panel."""
+        self.iroute_panel_var.set(False)
+        self._iroute_panel_toggled()
+
+    def _close_iroute_panel(self):
+        win = getattr(self, "_ir_panel", None)
+        if win is None:
+            return
+        self._remember_iroute_panel()
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+        self._ir_panel = None
+        self._ir_panel_widgets = {}
 
     #: Fixed character width every button on the bottom toolbar and its
     #: context row is drawn at, so the row reads as one consistent set
@@ -632,6 +836,8 @@ class MenuBarsMixin:
         for w in bar.winfo_children():
             w.destroy()
         mode = self.mode_var.get()
+        if mode != "iroute":
+            self._close_iroute_panel()          # the floating panel goes with the tool
 
         def cancel_btn():
             self._toolbar_button(bar, "Cancel", self.canvas.cancel_draw).pack(

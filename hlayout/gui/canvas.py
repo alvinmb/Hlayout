@@ -1168,6 +1168,13 @@ class LayoutCanvas(tk.Canvas):
         click would commit, never a raw diagonal the click wouldn't
         actually land on. (A polygon's implicit closing edge back to the
         first point is not constrained -- only the segments you draw.)"""
+        self._snap_pad = None
+        pad = self._pad_under(x, y)
+        if pad is not None:
+            # a track that meets a pad ends on its centre (the leg into it
+            # square to the pad, see _pad_elbow)
+            self._snap_pad = pad
+            return (int(round((pad[0] + pad[2]) / 2.0)), int(round((pad[1] + pad[3]) / 2.0)))
         if (self.ortho_enabled and self.draw_mode in ("poly", "path", "route")
                 and self._pending_points):
             x0, y0 = self._pending_points[-1]
@@ -1179,6 +1186,102 @@ class LayoutCanvas(tk.Canvas):
     #: Screen pixels within which a polygon's horizontal / vertical edge
     #: snaps onto the closing guide (see _close_guide()).
     CLOSE_GUIDE_PX = 8
+
+    # --- tracks snap to pad centres --------------------------------------
+    #: Route, and Path on a conductor layer: a click on a pad, or within
+    #: this many screen pixels of one, lands on the pad's centre
+    PAD_SNAP_PX = 6
+    #: conductor rectangles up to this size (DBU) count as pads a track
+    #: ends on (bond fingers, jumper lands); bigger ones are copper fill
+    PAD_SNAP_MAX_DBU = 2000
+    _snap_pad = None
+    _pad_cache = None
+
+    def _snap_pads(self):
+        """[(x0, y0, x1, y1)] of every pad a track can end on in the cell
+        being edited, on the route layers: the numbered pads of each placed
+        part (nested cells included), numbered instances and pins drawn in
+        the cell itself (I/O pads), and the small conductor rectangles a wire
+        bond lands on (bond fingers, jumper lands). Cached until the cell
+        changes."""
+        from ..core.shapes import Polygon as _Poly, Rectangle as _Rect
+        lib = self.library
+        cell = lib.cells.get(self.cell_name) if self.cell_name else None
+        if cell is None:
+            return []
+        layers = {self.route_layer_a, self.route_layer_b}
+        sig = (self.cell_name, len(cell.shapes), len(cell.srefs), tuple(sorted(layers)),
+               tuple((r.cell_name, tuple(r.origin), r.rotation, r.x_reflection) for r in cell.srefs),
+               tuple(sh.bbox() for sh in cell.shapes if isinstance(sh, _Rect) and sh.layer in layers))
+        if self._pad_cache is not None and self._pad_cache[0] == sig:
+            return self._pad_cache[1]
+        from ..scripting.hybridroute import _pinned_boxes, _xf
+        boxes = []
+        for sh in cell.shapes:
+            if sh.layer not in layers or not isinstance(sh, (_Rect, _Poly)):
+                continue
+            x0, y0, x1, y1 = sh.bbox()
+            if getattr(sh, "pin", "") or (isinstance(sh, _Rect) and x1 - x0 <= self.PAD_SNAP_MAX_DBU
+                                          and y1 - y0 <= self.PAD_SNAP_MAX_DBU):
+                boxes.append((x0, y0, x1, y1))
+        own = None
+        for r in cell.srefs:
+            try:
+                if getattr(r, "pin", ""):
+                    # a numbered instance (an I/O pad): its box, as the cell's
+                    # own pinned boxes give it
+                    if own is None:
+                        own = _pinned_boxes(lib, self.cell_name, layers)
+                    b = own.get(str(r.pin))
+                    if b:
+                        boxes.append(b)
+                    continue
+                boxes.extend(_pinned_boxes(lib, r.cell_name, layers, _xf(r)).values())
+            except Exception:
+                continue
+        self._pad_cache = (sig, boxes)
+        return boxes
+
+    def _pad_under(self, x, y):
+        """The pad (box) a Route / conductor-layer Path click at DBU (x, y)
+        lands on, or None: the smallest one under the cursor or within
+        PAD_SNAP_PX of it."""
+        if self.draw_mode == "route":
+            pass
+        elif self.draw_mode == "path":
+            if self.current_layer not in (self.route_layer_a, self.route_layer_b):
+                return None
+        else:
+            return None
+        tol = self.PAD_SNAP_PX / max(self.scale, 1e-9)
+        best, ba = None, None
+        try:
+            pads = self._snap_pads()
+        except Exception:
+            return None
+        for b in pads:
+            if b[0] - tol <= x <= b[2] + tol and b[1] - tol <= y <= b[3] + tol:
+                a = (b[2] - b[0]) * (b[3] - b[1])
+                if best is None or a < ba:
+                    best, ba = b, a
+        return best
+
+    def _pad_elbow(self, pt):
+        """With ortho routing on and a point already placed: the corner to
+        put before ``pt`` (a pad centre, see _next_draw_point) so the last
+        leg enters the pad square to it -- along the pad's long side --
+        or None when the straight leg is already 0/45/90 degrees."""
+        if not (self.ortho_enabled and self._snap_pad is not None and self._pending_points
+                and self.draw_mode in ("path", "route")):
+            return None
+        (x0, y0), (x, y) = self._pending_points[-1], pt
+        dx, dy = x - x0, y - y0
+        if dx == 0 or dy == 0 or abs(dx) == abs(dy):
+            return None
+        b = self._snap_pad
+        if (b[2] - b[0]) >= (b[3] - b[1]):
+            return (x0, y)          # along the wide pad: the last leg is horizontal
+        return (x, y0)              # along the tall pad: the last leg is vertical
 
     def _close_guide(self, pt):
         """Polygon drawing, from the second point on: when the edge being
@@ -1370,8 +1473,13 @@ class LayoutCanvas(tk.Canvas):
             if len(self._pending_points) == 2:
                 self._commit_circle()
         elif self.draw_mode in ("poly", "path", "route"):
+            corner = self._pad_elbow(pt)
+            if corner is not None:
+                self._pending_points.append(corner)
             self._pending_points.append(pt)
             self._update_preview(*pt)
+            if self._snap_pad is not None:
+                self.on_mode_status("on the pad's centre")
         elif self.draw_mode == "text":
             self._pending_points = [pt]
             self._prompt_text()
@@ -2994,6 +3102,9 @@ class LayoutCanvas(tk.Canvas):
             coords = []
             for p in self._pending_points:
                 coords += list(self.to_px(*p))
+            corner = self._pad_elbow((mouse_x, mouse_y))
+            if corner is not None:
+                coords += list(self.to_px(*corner))
             coords += list(self.to_px(mouse_x, mouse_y))
 
             if self.draw_mode in ("path", "route"):
@@ -3405,9 +3516,9 @@ class LayoutCanvas(tk.Canvas):
             self.iroute_tool.draw()
 
     # --- Straight-line interconnects (Auto Place) ----------------------------
-    #: net class -> SLI colour (signal white, so it never reads as a wire
-    #: bond); a connection longer than SLI_LONG_UM is red
-    SLI_COLORS = {"signal": "#ffffff", "power": "#ff8a65", "ground": "#64b5f6"}
+    #: net class -> SLI colour (signal yellow: white read as a wire bond on
+    #: the light bond layer); a connection longer than SLI_LONG_UM is red
+    SLI_COLORS = {"signal": "#ffe14d", "power": "#ff8a65", "ground": "#64b5f6"}
     SLI_LONG_COLOR = "#ff3b30"
     #: line width (px) for power / ground and long SLIs; signal SLIs are 1 px
     SLI_THICK_PX = 3
@@ -3511,7 +3622,7 @@ class LayoutCanvas(tk.Canvas):
             cls = self.sli_class(n["net"])
             if cls != "signal" and not self.sli_show_power:
                 continue
-            col = self.SLI_COLORS.get(cls, "#ffffff")
+            col = self.SLI_COLORS.get(cls, "#ffe14d")
             for (x0, y0, x1, y1) in n["segments"]:
                 long_ = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 > self.SLI_LONG_UM
                 p0, p1 = self.to_px(x0, y0), self.to_px(x1, y1)

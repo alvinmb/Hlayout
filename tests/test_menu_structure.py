@@ -2120,3 +2120,41 @@ def test_documentation_generators_are_on_the_documentation_menu_only():
         assert _submenu_labels(app, "Help")[-1] == "About HLayout"
     finally:
         app.destroy()
+
+
+def test_interactive_route_panel_floats_moves_and_goes_with_the_tool(monkeypatch):
+    # the Interactive Route options in a window of their own: opened with the
+    # tool, at the remembered spot, hidden with Panel, closed on leaving
+    import hlayout.io.app_settings as AS
+    store = {"iroute_panel_pos": [120, 140]}
+    monkeypatch.setattr(AS, "get_setting", lambda k, path=None: store.get(k))
+    monkeypatch.setattr(AS, "set_setting", lambda k, v, path=None: store.__setitem__(k, v))
+    app = _make_app()
+    try:
+        app.mode_var.set("iroute")
+        app._on_mode_change()
+        app.update()
+        win = app._ir_panel
+        assert win is not None and win.winfo_exists()
+        assert win.title() == "Interactive Route"
+        assert set(app._ir_panel_widgets) >= {"accept", "reject", "prev", "next", "drop", "clear"}
+        assert abs(win.winfo_rootx() - 120) < 40 and abs(win.winfo_rooty() - 140) < 60
+        # moved by the user: the new spot is remembered
+        win.geometry("+300+260")
+        app.update()
+        app._remember_iroute_panel()
+        assert store["iroute_panel_pos"][0] > 200
+        # Panel unticked: gone, and remembered as off
+        app.iroute_panel_var.set(False)
+        app._iroute_panel_toggled()
+        assert app._ir_panel is None and store["iroute_panel"] is False
+        app.iroute_panel_var.set(True)
+        app._iroute_panel_toggled()
+        assert app._ir_panel is not None and app._ir_panel.winfo_exists()
+        # leaving the tool closes it
+        app.mode_var.set("select")
+        app._on_mode_change()
+        app.update()
+        assert app._ir_panel is None
+    finally:
+        app.destroy()
