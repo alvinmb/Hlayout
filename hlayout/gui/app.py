@@ -1587,6 +1587,49 @@ class App(
         if hasattr(self, "layer_panel"):
             self.layer_panel.sync()
         self._update_properties_panel()
+        self._watch_bonds()
+
+    #: (die, pin) of every broken wire bond seen at the last refresh
+    _bond_faults_seen = None
+
+    def _watch_bonds(self):
+        """After every change: a wire bond that has just broken (its finger
+        gone, or stretched past the bond rules) is reported on the status
+        bar and logged, with what was running when it happened, to
+        bond_faults.log in the HLayout user folder. Faults already there
+        when the design was opened are logged once, not blamed on an edit."""
+        import inspect
+        try:
+            from ..scripting.fanout import bond_faults
+            name = self.session.current_cell_name
+            faults = bond_faults(self.session, name) if name else []
+        except Exception:
+            return
+        keys = {(f["die"], f["pin"]) for f in faults}
+        prev = self._bond_faults_seen
+        self._bond_faults_seen = keys
+        new = [f for f in faults if prev is None or (f["die"], f["pin"]) not in prev]
+        if not new:
+            return
+        stack = [f"{fr.function} ({os.path.basename(fr.filename)}:{fr.lineno})"
+                 for fr in inspect.stack()[1:25]
+                 if f"{os.sep}hlayout{os.sep}" in fr.filename]
+        what = "on open" if prev is None else "after an edit"
+        try:
+            from ..userdir import user_dir
+            with open(os.path.join(user_dir(), "bond_faults.log"), "a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {what}  "
+                         f"{getattr(self, 'current_path', None) or ''}  cell {name}\n")
+                for f in new:
+                    fh.write(f"    {f['die']}.{f['pin']} -> {f['end']}  {f['why']}\n")
+                for line in stack:
+                    fh.write(f"      at {line}\n")
+        except OSError:
+            pass
+        msg = "; ".join(f"{f['die']}.{f['pin']} {f['why']}" for f in new[:3])
+        self.status.set(f"BROKEN WIRE BOND {what}: {msg}"
+                        + (f" (+{len(new) - 3} more)" if len(new) > 3 else "")
+                        + " -- Fan Out Die Bonds on that die re-makes it")
 
     def _update_properties_panel(self):
         """Refresh the Properties tab with a description of whatever is

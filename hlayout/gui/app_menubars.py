@@ -16,6 +16,7 @@ from tkinter import ttk
 from ..core.shapes import CIRCLE_SEGMENT_CHOICES
 from .assembly_window import open_assembly_window
 from .bug_report import open_bug_report_window
+from .doc_tables_window import open_pin_table_window, open_resistor_table_window
 from .component_library_window import open_component_library_window
 from .drc_window import open_drc_window
 from .dxf_batch_window import open_dxf_batch_window
@@ -289,6 +290,8 @@ class MenuBarsMixin:
         docm = add_menu("Documentation")
         docm.add_command(label="Assembly Drawing...", command=lambda: open_assembly_window(self))
         docm.add_command(label="Top View...", command=lambda: open_topview_window(self))
+        docm.add_command(label="Resistor Table...", command=lambda: open_resistor_table_window(self))
+        docm.add_command(label="Pin Function Table...", command=lambda: open_pin_table_window(self))
         docm.add_separator()
         docm.add_command(label="Export to SolidCraft...",
                          command=lambda: __import__("hlayout.gui.solidcraft_window",

@@ -166,6 +166,18 @@ def test_resistor_list_defaults_empty_and_round_trips():
     assert load_resistor_list(lib) == [dict(rows[0], shape="rect"), rows[1]]
 
 
+def test_resistor_list_round_trips_a_user_override():
+    lib = Library("DEMO")
+    save_resistor_list(lib, [
+        {"ref_des": "R1", "value": 1000.0, "power_mw": 50.0, "body_width": 500.0,
+         "selected_ink": 300.0, "user_pick": True},
+        {"ref_des": "R2", "value": 2000.0, "power_mw": 50.0, "body_width": 500.0,
+         "selected_ink": 1000.0, "user_pick": False}])
+    back = load_resistor_list(lib)
+    assert back[0]["user_pick"] is True
+    assert "user_pick" not in back[1]              # only an override is stored
+
+
 def test_resistor_list_is_not_carried_by_a_technology_file(tmp_path):
     # The resistor list belongs to ONE design: a technology file saved
     # from a design with resistors must not hand them to a new design

@@ -31,6 +31,7 @@ out of a Tk application.
 """
 
 import csv
+import itertools
 import json
 import math
 import os
@@ -308,6 +309,10 @@ class Resistor:
     selected_idx: Optional[int] = None
     #: hlayout.core.tf_shapes shape key the solutions are sized for
     shape: str = "rect"
+    #: True when the user chose this resistor's ink (Use This Solution):
+    #: Auto-Select All, Recalculate and every Optimise mode keep it, and
+    #: "fewest inks" builds the rest of the design around it.
+    user_pick: bool = False
 
     @property
     def value_label(self) -> str:
@@ -435,6 +440,55 @@ _AR_HTML_COLOR = {"good": "color:#2da44e;", "edge": "color:#b08800;",
 def _ar_color(ar: float, ar_min: float = AR_MIN_DEFAULT,
               ar_max: float = AR_MAX_DEFAULT) -> str:
     return _AR_TK_COLOR[_ar_quality(ar, ar_min, ar_max)]
+
+
+_AR_RANK = {"good": 0, "edge": 1, "bad": 2}
+
+
+def _sol_key(sol: "Solution", rules: "DesignRules"):
+    """Sort key for one solution: a central-third ("good") aspect ratio
+    first, then nearest to square."""
+    return (_AR_RANK[_ar_quality(sol.aspect_ratio, rules.ar_min, rules.ar_max)], sol.score)
+
+
+def best_in_inks(res: "Resistor", inks, rules: "DesignRules") -> Optional[int]:
+    """Index of res's best solution whose ink is in `inks`; None if none."""
+    cand = [i for i, s in enumerate(res.solutions) if s.ink_rsh in inks]
+    if not cand:
+        return None
+    return min(cand, key=lambda i: _sol_key(res.solutions[i], rules))
+
+
+def fewest_ink_set(resistors, rules: "DesignRules", fixed=()) -> set:
+    """The smallest set of inks that sizes every resistor in `resistors`,
+    searched over EVERY ink any of them can use (decades and half-decades
+    alike) -- not a greedy pick, which lands on whichever ink most
+    resistors can use (usually a decade) and leaves the rest at the edge
+    of the AR window. `fixed` inks (user picks) are always in the set
+    and cost nothing. Ties on the ink count go to the set with the
+    fewest near-limit aspect ratios, then the lowest total score (closest
+    to square)."""
+    fixed = set(fixed)
+    solved = [r for r in resistors if r.solutions]
+    pools = [{s.ink_rsh for s in r.solutions} for r in solved]
+    pool = sorted(set().union(*pools) - fixed) if pools else []
+    for k in range(len(pool) + 1):
+        best = None
+        for combo in itertools.combinations(pool, k):
+            inks = fixed | set(combo)
+            if not all(p & inks for p in pools):
+                continue
+            rank = total = 0.0
+            for r in solved:
+                q, sc = _sol_key(r.solutions[best_in_inks(r, inks, rules)], rules)
+                rank += q
+                total += sc
+            key = (rank, total)
+            if best is None or key < best[0]:
+                best = (key, inks)
+        if best is not None:
+            return best[1]
+    return fixed
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1064,6 +1118,7 @@ class ResistorTable(ttk.Frame):
             self.table.heading(col, text=heading)
             self.table.column(col, width=80, anchor="center")
         self.table.column("value", width=90)
+        self.table.column("ink", width=90)
         vsb = ttk.Scrollbar(self, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=vsb.set)
         self.table.pack(side="left", fill="both", expand=True)
@@ -1102,7 +1157,7 @@ class ResistorTable(ttk.Frame):
         values = (
             res.ref_des, res.value_label, res.aim_value_label(rules), res.tolerance,
             f"{res.power_mw:.1f}", res.width_label,
-            _eng(sol.ink_rsh) if sol else "—",
+            (_eng(sol.ink_rsh) + (" (user)" if res.user_pick else "")) if sol else "—",
             f"{sol.squares:.3f}" if sol else "—",
             f"{dbu_to_mm(sol.footprint_length):.3f}" if sol else "—",
             geom_txt,
@@ -1289,11 +1344,33 @@ class ResistorDesignerWindow(tk.Toplevel):
                            body_width=width, shape=shape)
             res.compute_solutions(self.rules)
             if d["selected_ink"] is not None:
-                for i, sol in enumerate(res.solutions):
-                    if sol.ink_rsh == d["selected_ink"]:
-                        res.selected_idx = i
-                        break
+                found = self._select_ink(res, d["selected_ink"])
+                res.user_pick = bool(d.get("user_pick")) and found
             self.resistors.append(res)
+
+    @staticmethod
+    def _select_ink(res: Resistor, ink) -> bool:
+        """Select res's solution on `ink`; False when it has none."""
+        for i, sol in enumerate(res.solutions):
+            if sol.ink_rsh == ink:
+                res.selected_idx = i
+                return True
+        return False
+
+    def _recompute_keeping(self, keep_all: bool):
+        """Recompute every resistor's solutions from the current rules.
+        User picks keep their ink (the override is dropped if that ink no
+        longer sizes the resistor); with keep_all, so does everyone else.
+        Returns the refs whose user pick was dropped."""
+        lost = []
+        for res in self.resistors:
+            prev = res.selected.ink_rsh if res.selected else None
+            res.compute_solutions(self.rules)
+            if prev is not None and (res.user_pick or keep_all):
+                if not self._select_ink(res, prev) and res.user_pick:
+                    res.user_pick = False
+                    lost.append(res.ref_des)
+        return lost
 
     def _save_resistors(self):
         """Persist the current resistor list into the design's technology
@@ -1303,7 +1380,8 @@ class ResistorDesignerWindow(tk.Toplevel):
         save_resistor_list(self.library, [
             {"ref_des": r.ref_des, "value": r.value, "tolerance": r.tolerance,
              "power_mw": r.power_mw, "body_width": r.body_width, "shape": r.shape,
-             "selected_ink": (r.selected.ink_rsh if r.selected else None)}
+             "selected_ink": (r.selected.ink_rsh if r.selected else None),
+             "user_pick": bool(r.user_pick and r.selected)}
             for r in self.resistors
         ])
 
@@ -1341,6 +1419,8 @@ class ResistorDesignerWindow(tk.Toplevel):
         toolbar = ttk.Frame(self, padding=(6, 0, 6, 6))
         toolbar.pack(fill="x")
         ttk.Button(toolbar, text="Place in Layout...", command=self._place_in_layout).pack(
+            side="left", padx=2)
+        ttk.Button(toolbar, text="Clear Override", command=self._clear_override).pack(
             side="left", padx=2)
         ttk.Button(toolbar, text="Place All in Layout...", command=self._place_all_in_layout).pack(
             side="left", padx=2)
@@ -1414,13 +1494,37 @@ class ResistorDesignerWindow(tk.Toplevel):
     def _on_solution_chosen(self, idx):
         row = self.res_table.current_row()
         if 0 <= row < len(self.resistors):
-            self.resistors[row].selected_idx = idx
-            self._refresh_row(row)
-            self.sol_panel.show_solutions(self.resistors[row], self.rules)
             res = self.resistors[row]
+            res.selected_idx = idx
+            res.user_pick = True
+            if self.rules.select_mode == "inks":
+                # build the rest of the design around the user's ink
+                self._apply_selection_criteria()
+                self._refresh_all()
+                self.res_table.select_row(row)
+            else:
+                self._refresh_row(row)
+            self.sol_panel.show_solutions(res, self.rules)
             self.status_var.set(
-                f"Solution set: {res.ref_des}  {_eng(res.selected.ink_rsh)}/□  "
-                f"{res.selected.squares:.4f}□  L={dbu_to_mm(res.selected.body_length):.3f}mm")
+                f"Override: {res.ref_des}  {_eng(res.selected.ink_rsh)}/□  "
+                f"{res.selected.squares:.4f}□  L={dbu_to_mm(res.selected.body_length):.3f}mm"
+                f"  -- kept by Auto-Select / Optimise; Clear Override to undo")
+
+    def _clear_override(self):
+        """Hand the selected resistor (or, with no row selected, every
+        resistor) back to the optimiser."""
+        row = self.res_table.current_row()
+        rows = [row] if 0 <= row < len(self.resistors) else range(len(self.resistors))
+        refs = [self.resistors[i].ref_des for i in rows if self.resistors[i].user_pick]
+        for i in rows:
+            self.resistors[i].user_pick = False
+        self._apply_selection_criteria()
+        self._refresh_all()
+        if row >= 0:
+            self.res_table.select_row(row)
+            self._on_res_selected(row)
+        self.status_var.set(f"Override cleared: {', '.join(refs)}" if refs
+                            else "No override to clear.")
 
     # -- CRUD --------------------------------------------------------------
     def _add_resistor(self):
@@ -1432,6 +1536,8 @@ class ResistorDesignerWindow(tk.Toplevel):
                            shape=shape)
             res.compute_solutions(self.rules)
             self.resistors.append(res)
+            if self.rules.select_mode != "aspect":
+                self._apply_selection_criteria()
             self._refresh_all()
             self.res_table.select_row(len(self.resistors) - 1)
 
@@ -1447,7 +1553,13 @@ class ResistorDesignerWindow(tk.Toplevel):
             res.ref_des, res.value, res.tolerance = ref, val, tol
             res.power_mw, res.body_width, res.shape = pwr, w, shape
             res.compute_solutions(self.rules)
-            self._refresh_row(row)
+            res.user_pick = False          # the pick was for the old value
+            if self.rules.select_mode != "aspect":
+                self._apply_selection_criteria()
+                self._refresh_all()
+                self.res_table.select_row(row)
+            else:
+                self._refresh_row(row)
             self._on_res_selected(row)
 
     def _delete_resistor(self):
@@ -1466,8 +1578,7 @@ class ResistorDesignerWindow(tk.Toplevel):
         "aspect" picks."""
         before = {id(r): (r.selected.ink_rsh, r.selected.body_length) if r.selected else None
                   for r in self.resistors}
-        for res in self.resistors:
-            res.compute_solutions(self.rules)
+        lost = self._recompute_keeping(keep_all=False)
         self._apply_selection_criteria()
         self._refresh_all()
         r = self.res_table.current_row()
@@ -1482,6 +1593,11 @@ class ResistorDesignerWindow(tk.Toplevel):
         msg = (f"Auto-Select All ({mode}): {len(self.resistors) - len(none)} resistor(s) "
                f"selected -- " + (f"changed: {', '.join(changed)}" if changed else
                                   "no change, each already had that solution"))
+        kept = [x.ref_des for x in self.resistors if x.user_pick]
+        if kept:
+            msg += f"  |  user override kept: {', '.join(kept)}"
+        if lost:
+            msg += f"  |  override dropped (ink no longer fits): {', '.join(lost)}"
         if none:
             msg += f"  |  no solution (check the inks / design rules): {', '.join(none)}"
         self.status_var.set(msg)
@@ -1501,13 +1617,16 @@ class ResistorDesignerWindow(tk.Toplevel):
         }.get(self.rules.select_mode, ""))
 
     def _apply_selection_criteria(self):
-        """Re-pick every resistor's selected_idx for the whole design
-        according to self.rules.select_mode. "aspect" keeps
-        compute_solutions()' own best-score pick (index 0); "area" takes
-        each resistor's smallest-ink-area solution; "inks" runs a greedy
-        set-cover so the design uses the fewest distinct inks."""
+        """Re-pick selected_idx for every resistor the user hasn't
+        overridden, according to self.rules.select_mode. Every available
+        ink is a candidate. "aspect" keeps compute_solutions()' own
+        best-score pick (index 0); "area" takes each resistor's
+        smallest-ink-area solution; "inks" searches every ink combination
+        (fewest_ink_set) for the fewest distinct inks, counting the user's
+        overrides as already chosen."""
         mode = self.rules.select_mode
-        solved = [r for r in self.resistors if r.solutions]
+        fixed = {r.selected.ink_rsh for r in self.resistors if r.user_pick and r.selected}
+        solved = [r for r in self.resistors if r.solutions and not r.user_pick]
 
         if mode == "area":
             for r in solved:
@@ -1516,21 +1635,10 @@ class ResistorDesignerWindow(tk.Toplevel):
             return
 
         if mode == "inks":
-            from collections import Counter
-            pools = {id(r): {s.ink_rsh for s in r.solutions} for r in solved}
-            chosen: set = set()
-            uncovered = list(solved)
-            while uncovered:
-                c = Counter()
-                for r in uncovered:
-                    for ink in pools[id(r)]:
-                        c[ink] += 1
-                best_ink = c.most_common(1)[0][0]
-                chosen.add(best_ink)
-                uncovered = [r for r in uncovered if best_ink not in pools[id(r)]]
+            chosen = fewest_ink_set(solved, self.rules, fixed)
             for r in solved:
-                cand = [i for i, s in enumerate(r.solutions) if s.ink_rsh in chosen]
-                r.selected_idx = min(cand, key=lambda i: r.solutions[i].score) if cand else 0
+                i = best_in_inks(r, chosen, self.rules)
+                r.selected_idx = 0 if i is None else i
             return
 
         # "aspect": the recommendation compute_solutions() already made
@@ -1538,17 +1646,13 @@ class ResistorDesignerWindow(tk.Toplevel):
             r.selected_idx = 0
 
     def _recalculate_all(self):
-        for res in self.resistors:
-            prev = res.selected.ink_rsh if res.selected else None
-            res.compute_solutions(self.rules)
-            if prev:
-                for i, sol in enumerate(res.solutions):
-                    if sol.ink_rsh == prev:
-                        res.selected_idx = i
-                        break
+        lost = self._recompute_keeping(keep_all=True)
         if self.rules.select_mode != "aspect":
             self._apply_selection_criteria()
         self._refresh_all()
+        if lost:
+            self.status_var.set(
+                f"Recalculate: override dropped (ink no longer fits): {', '.join(lost)}")
 
     def _open_design_rules(self):
         dlg = DesignRulesDialog(self, self.rules, library=self.library)

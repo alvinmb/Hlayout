@@ -497,6 +497,62 @@ def carry_bonds(session, cell_name: str, moved: dict, tol: float = 2.0) -> dict:
     return out
 
 
+def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
+    """Every die-pad-to-substrate wire bond that is broken: its substrate
+    end lands on nothing (no finger, land or pad under it), or it is longer
+    or shorter than the Wire Bonds tab allows. Die-to-die bonds and bonds
+    with no die end (header bonds) are not checked. Returns [{"die",
+    "pin", "end" (the substrate end), "length", "why"}]; [] when the bond
+    rules name no bond layer or die pad layers."""
+    from ..io.techfile import load_bond_rules
+    lib = session.library
+    cell = lib.cells.get(cell_name)
+    br = load_bond_rules(lib)
+    pad_layers = [int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0]
+    blay = int(br.get("layer", -1))
+    if cell is None or not pad_layers or blay < 0:
+        return []
+    lo = float(br.get("min_length") or 0.0)
+    hi = float(br.get("max_length") or 0.0)
+    pads = []
+    for r in cell.srefs:
+        if r.label:
+            f = _xf(r)
+            for pin, v in die_pads(lib, r.cell_name, pad_layers).items():
+                pads.append((r.label, str(pin), f(v)))
+
+    def owner(p):
+        for ref, pin, w in pads:
+            if abs(p[0] - w[0]) <= tol and abs(p[1] - w[1]) <= tol:
+                return ref, pin
+        return None
+    lands = [sh.bbox() for sh in cell.shapes
+             if sh.layer != blay and hasattr(sh, "bbox") and not isinstance(sh, Path)]
+    lands += [sh.bbox() for sh in cell.shapes if isinstance(sh, Path) and sh.layer != blay]
+    out = []
+    for sh in cell.shapes:
+        if not (isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2):
+            continue
+        a, b = tuple(sh.points[0]), tuple(sh.points[1])
+        oa, ob = owner(a), owner(b)
+        if (oa is None) == (ob is None):
+            continue                              # die to die, or no die end
+        (ref, pin), land = (oa, b) if oa else (ob, a)
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        why = []
+        if not any(x0 - tol <= land[0] <= x1 + tol and y0 - tol <= land[1] <= y1 + tol
+                   for x0, y0, x1, y1 in lands):
+            why.append("lands on nothing (no bond finger)")
+        if hi > 0 and length > hi + tol:
+            why.append(f"{length / 1000:.2f} mm, over the {hi / 1000:.2f} mm maximum")
+        elif lo > 0 and length < lo - tol:
+            why.append(f"{length / 1000:.2f} mm, under the {lo / 1000:.2f} mm minimum")
+        if why:
+            out.append({"die": ref, "pin": pin, "end": land, "length": round(length),
+                        "why": "; ".join(why)})
+    return out
+
+
 def die_fanout(session, cell_name: str, refs, tol: float = 2.0) -> list:
     """The shapes that belong to the dies ``refs`` (labels) as they sit
     now: every wire bond (bond-layer path) with an end on one of their die

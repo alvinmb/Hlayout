@@ -2107,7 +2107,8 @@ def test_drc_violations_are_shown_on_the_layout():
 
 def test_documentation_generators_are_on_the_documentation_menu_only():
     # drawings, renders and printouts: one Documentation menu, not File / Tools
-    docs = ("Assembly Drawing...", "Top View...", "Export to SolidCraft...",
+    docs = ("Assembly Drawing...", "Top View...", "Resistor Table...",
+            "Pin Function Table...", "Export to SolidCraft...",
             "Export to FreeCAD (3D Macro)...", "Build 3D Component Library...", "Print...")
     app = _make_app()
     try:
@@ -2118,6 +2119,32 @@ def test_documentation_generators_are_on_the_documentation_menu_only():
             assert label not in file_ and label not in tools
         assert "Gerber Export Sets..." in file_ and "Export Pick and Place..." in file_
         assert _submenu_labels(app, "Help")[-1] == "About HLayout"
+    finally:
+        app.destroy()
+
+
+def test_pin_function_table_window_names_pins_from_the_netlist_and_builds_the_table():
+    from hlayout.gui.doc_tables_window import open_pin_table_window, pins_from_netlist
+    from hlayout.io.techfile import save_net_names
+    from hlayout.scripting.assembly import load_assembly_settings
+    app = _make_app()
+    try:
+        lib = app.session.library
+        save_net_names(lib, {"IO.1": "VCC", "IO.3": "OUT", "J30.2": "GND",
+                             "IO.4": "unconnected-(IO-Pad4)", "Q1.1": "X"})
+        assert pins_from_netlist(lib, 10) == {1: "VCC", 2: "GND", 3: "OUT"}
+        win = open_pin_table_window(app)
+        win.pins_var.set("10")
+        win._fill_from_netlist()
+        assert "1 = VCC" in win.fn_text.get("1.0", "end")
+        win.cell_var.set("PT_TEST")
+        win._generate()
+        assert "PT_TEST" in lib.cells
+        texts = [getattr(sh, "text", "") for sh in lib.cells["PT_TEST"].shapes]
+        assert "VCC" in texts and "OUT" in texts
+        # the edits are shared with the Assembly Drawing
+        assert load_assembly_settings(lib)["pin_functions"][3] == "OUT"
+        win.destroy()
     finally:
         app.destroy()
 

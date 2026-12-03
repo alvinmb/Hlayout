@@ -576,3 +576,64 @@ def test_resistor_table_shows_R_geometry_code_or_no_sol():
         assert codes["RT"] == "—"                 # 24 squares on 10k ink: NO SOL
     finally:
         app.destroy()
+
+
+def test_fewest_inks_searches_half_decade_inks_too():
+    """A greedy set cover lands on the decade inks (1k + 10k here) and
+    pushes the 27k/22k/50k parts to the edge of the AR window; the
+    exhaustive search finds 3k + 30k, two inks with every AR central."""
+    app = _make_app()
+    try:
+        from hlayout.gui.resistor_designer import open_resistor_designer, _ar_quality
+        win = open_resistor_designer(app)
+        win.rules.available_inks = [10, 30, 100, 300, 1000, 3000, 10000, 30000,
+                                    100000, 300000, 1000000]
+        _seed(win, specs=tuple((f"R{i + 1}", v, "5%", 50.0) for i, v in enumerate(
+            (27000, 10000, 27000, 22000, 4700, 2200, 27000, 22000, 1000, 47000))))
+        win.select_mode_var.set("inks")
+        win._on_select_mode_change()
+        assert {r.selected.ink_rsh for r in win.resistors} == {3000, 30000}
+        r = win.rules
+        assert all(_ar_quality(x.selected.aspect_ratio, r.ar_min, r.ar_max) != "bad"
+                   for x in win.resistors)
+    finally:
+        app.destroy()
+
+
+def test_user_override_is_kept_by_optimise_and_auto_select():
+    from hlayout.io.techfile import load_resistor_list
+    app = _make_app()
+    try:
+        from hlayout.gui.resistor_designer import open_resistor_designer
+        win = open_resistor_designer(app)
+        win.rules.available_inks = [100, 300, 1000, 3000, 10000]
+        _seed(win, specs=(("R1", 1000, "5%", 50.0), ("R2", 2000, "5%", 50.0),
+                          ("R3", 6000, "5%", 50.0)))
+        win.select_mode_var.set("inks")
+        win._on_select_mode_change()
+        r1 = win.resistors[0]
+        idx = next(i for i, s in enumerate(r1.solutions)
+                   if s.ink_rsh != r1.selected.ink_rsh)
+        ink = r1.solutions[idx].ink_rsh
+        win.res_table.select_row(0)
+        app.update()
+        win._on_solution_chosen(idx)
+        assert r1.user_pick and r1.selected.ink_rsh == ink
+        assert "(user)" in win.res_table.table.item("0", "values")[6]
+
+        win._auto_select_all()
+        assert r1.selected.ink_rsh == ink
+        win.select_mode_var.set("area")
+        win._on_select_mode_change()
+        assert r1.selected.ink_rsh == ink
+        win._recalculate_all()
+        assert r1.selected.ink_rsh == ink
+        saved = load_resistor_list(app.session.library)
+        assert saved[0].get("user_pick") is True and saved[0]["selected_ink"] == ink
+
+        win._clear_override()                          # row 0 still selected
+        assert not r1.user_pick
+        assert r1.selected.area == min(s.area for s in r1.solutions)
+        assert "user_pick" not in load_resistor_list(app.session.library)[0]
+    finally:
+        app.destroy()

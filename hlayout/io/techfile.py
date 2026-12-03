@@ -225,8 +225,9 @@ RESISTOR_LIST_KEY = "resistor_list"
 
 def load_resistor_list(library: Library) -> list:
     """Read the saved resistor-designer rows. Returns a list of dicts
-    (ref_des, value, tolerance, power_mw, body_width, selected_ink, shape);
-    an empty list when nothing is saved or the entry is malformed."""
+    (ref_des, value, tolerance, power_mw, body_width, selected_ink, shape,
+    plus user_pick: True when the user overrode the optimiser's ink); an
+    empty list when nothing is saved or the entry is malformed."""
     raw = library.tech_params.get(RESISTOR_LIST_KEY)
     if not raw:
         return []
@@ -251,6 +252,8 @@ def load_resistor_list(library: Library) -> list:
                 "selected_ink": (float(sel) if sel is not None else None),
                 "shape": str(d.get("shape", "rect") or "rect"),
             })
+            if d.get("user_pick"):
+                out[-1]["user_pick"] = True
         except (KeyError, TypeError, ValueError):
             continue
     return out
@@ -271,6 +274,8 @@ def save_resistor_list(library: Library, rows) -> None:
             "selected_ink": (float(sel) if sel is not None else None),
             "shape": str(r.get("shape", "rect") or "rect"),
         })
+        if r.get("user_pick"):
+            payload[-1]["user_pick"] = True
     library.tech_params[RESISTOR_LIST_KEY] = json.dumps(payload)
 
 

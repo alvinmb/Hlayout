@@ -1202,8 +1202,9 @@ class LayoutCanvas(tk.Canvas):
         being edited, on the route layers: the numbered pads of each placed
         part (nested cells included), numbered instances and pins drawn in
         the cell itself (I/O pads), and the small conductor rectangles a wire
-        bond lands on (bond fingers, jumper lands). Cached until the cell
-        changes."""
+        bond lands on (bond fingers, jumper lands). A printed resistor's
+        termination counts only where it is bare -- outside its ink and
+        glaze. Cached until the cell changes."""
         from ..core.shapes import Polygon as _Poly, Rectangle as _Rect
         lib = self.library
         cell = lib.cells.get(self.cell_name) if self.cell_name else None
@@ -1236,11 +1237,57 @@ class LayoutCanvas(tk.Canvas):
                     if b:
                         boxes.append(b)
                     continue
-                boxes.extend(_pinned_boxes(lib, r.cell_name, layers, _xf(r)).values())
+                f = _xf(r)
+                own_pads = list(_pinned_boxes(lib, r.cell_name, layers, f).values())
+                cover = self._covering_boxes(r.cell_name, f)
+                boxes.extend(self._clip_pad(b, cover) for b in own_pads)
             except Exception:
                 continue
         self._pad_cache = (sig, boxes)
         return boxes
+
+    def _covering_boxes(self, cell_name, f):
+        """World boxes of a part's printed-resistor ink and glaze: a track
+        can't join a termination where they lie over it."""
+        from ..io.techfile import load_resistor_geometry_rules
+        try:
+            g = load_resistor_geometry_rules(self.library)
+            lays = {int(v) for v in (g.get("ink_layers") or {}).values()}
+            if isinstance(g.get("glaze_layer"), int) and g["glaze_layer"] >= 0:
+                lays.add(int(g["glaze_layer"]))
+        except Exception:
+            return []
+        cell = self.library.cells.get(cell_name)
+        out = []
+        for sh in (cell.shapes if cell is not None else []):
+            if sh.layer not in lays:
+                continue
+            x0, y0, x1, y1 = sh.bbox()
+            q = [f(p) for p in ((x0, y0), (x1, y1), (x0, y1), (x1, y0))]
+            out.append((min(p[0] for p in q), min(p[1] for p in q),
+                        max(p[0] for p in q), max(p[1] for p in q)))
+        return out
+
+    @staticmethod
+    def _clip_pad(b, cover):
+        """Pad box ``b`` less the part of it ``cover`` boxes lie over right
+        across it (a resistor termination under its ink and glaze): its
+        centre is then the bare conductor's centre."""
+        x0, y0, x1, y1 = b
+        for c0, d0, c1, d1 in cover:
+            if c1 <= x0 or c0 >= x1 or d1 <= y0 or d0 >= y1:
+                continue
+            if d0 <= y0 and d1 >= y1:                   # spans it top to bottom
+                if c0 <= x0 < c1 < x1:
+                    x0 = c1
+                elif x0 < c0 < x1 <= c1:
+                    x1 = c0
+            elif c0 <= x0 and c1 >= x1:                 # spans it side to side
+                if d0 <= y0 < d1 < y1:
+                    y0 = d1
+                elif y0 < d0 < y1 <= d1:
+                    y1 = d0
+        return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else b
 
     def _pad_under(self, x, y):
         """The pad (box) a Route / conductor-layer Path click at DBU (x, y)
@@ -3518,7 +3565,7 @@ class LayoutCanvas(tk.Canvas):
     # --- Straight-line interconnects (Auto Place) ----------------------------
     #: net class -> SLI colour (signal yellow: white read as a wire bond on
     #: the light bond layer); a connection longer than SLI_LONG_UM is red
-    SLI_COLORS = {"signal": "#ffe14d", "power": "#ff8a65", "ground": "#64b5f6"}
+    SLI_COLORS = {"signal": "#ffe14d", "power": "#76ff03", "ground": "#64b5f6"}
     SLI_LONG_COLOR = "#ff3b30"
     #: line width (px) for power / ground and long SLIs; signal SLIs are 1 px
     SLI_THICK_PX = 3
