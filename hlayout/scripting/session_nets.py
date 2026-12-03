@@ -102,9 +102,52 @@ class NetsMixin:
         diel = dielectric_layer_number(self.library)
         if diel in layers:
             diel = -1
-        return NetTracer(self.library, self.library.get_cell(name), layers,
+        cell = self.library.get_cell(name)
+        return NetTracer(self.library, cell, layers,
                          dielectric_layer=diel if diel >= 0 else None,
-                         fill_datatype=self.DIELECTRIC_FILL_DATATYPE)
+                         fill_datatype=self.DIELECTRIC_FILL_DATATYPE,
+                         extra_pins=self._bond_pins(cell))
+
+    def _bond_pins(self, cell, tol: float = 2.0) -> list:
+        """[((x, y), "REF.PIN")]: for each wire bond with one end on a
+        placed part's pad on the isolated pad layers (a bare die, a header
+        pin), its other end -- where that pin's net reaches the substrate
+        copper (its bond finger, its I/O pad)."""
+        from ..core.shapes import Path as _P
+        from ..io.techfile import load_bond_rules
+        from .fanout import _xf, die_pads
+        try:
+            br = load_bond_rules(self.library)
+        except Exception:
+            return []
+        blay = int(br.get("layer", -1))
+        pad_layers = [int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0]
+        if blay < 0 or not pad_layers:
+            return []
+        pads = []
+        for r in cell.srefs:
+            if r.label:
+                f = _xf(r)
+                pads += [(f(v), f"{r.label}.{p}")
+                         for p, v in die_pads(self.library, r.cell_name, pad_layers).items()]
+        if not pads:
+            return []
+
+        def owner(p):
+            for w, name in pads:
+                if abs(p[0] - w[0]) <= tol and abs(p[1] - w[1]) <= tol:
+                    return name
+            return None
+        out = []
+        for sh in cell.shapes:
+            if isinstance(sh, _P) and sh.layer == blay and len(sh.points) == 2:
+                a, b = tuple(sh.points[0]), tuple(sh.points[1])
+                oa, ob = owner(a), owner(b)
+                if oa and not ob:
+                    out.append((b, oa))
+                elif ob and not oa:
+                    out.append((a, ob))
+        return out
 
     def highlight_net(self, target, layers=None, cell_name: Optional[str] = None,
                       prefer_layer=None, tol: float = 0.0, notify: bool = True):

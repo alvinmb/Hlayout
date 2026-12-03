@@ -343,3 +343,23 @@ def test_unroute_takes_out_flat_vias_from_any_router():
     assert (3, lone.bbox()) in left
     assert not any(l == DIEL for l, _b in left)
     assert sorted(sh.bbox() for sh in c.shapes if isinstance(sh, Rectangle) and sh.pin) == pads
+
+
+def test_unroute_takes_out_a_crossover_left_off_the_hybrid_route_list():
+    """A crossover whose shapes are no longer on Hybrid Route's list (an
+    interactive route, a clean-up, a design saved part-way): once its COND2
+    bridge has gone with the tracks, its local dielectric strip and its lone
+    COND2 lands go too."""
+    from hlayout.core.shapes import Polygon, Rectangle
+    s = _cross_board(dielectric=True)
+    c = s.cell
+    fill = s.DIELECTRIC_FILL_DATATYPE
+    c.add_path(5, [(5000, 5000), (7000, 5000)], 300)               # the bridge (a track)
+    c.add_polygon(DIEL, [(5150, 4550), (6850, 4550), (6850, 5450), (5150, 5450)], datatype=fill)
+    left_land = c.add_rectangle(5, 4850, 4850, 5150, 5150)
+    c.add_rectangle(5, 6850, 4850, 7150, 5150)
+    r = s.unroute()
+    assert r["strips"] == 1
+    left = [(sh.layer, sh.bbox()) for sh in c.shapes]
+    assert not any(l == DIEL for l, _b in left)
+    assert (5, left_land.bbox()) not in left

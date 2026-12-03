@@ -144,9 +144,10 @@ def plan(session, cell_name: Optional[str] = None, bond_layers=None) -> dict:
     # every point each net must reach: placed parts' pins (die pads, bond
     # fingers, passives' pads) -- the module's own I/O pads aside
     targets: Dict[str, List[Tuple[float, float]]] = {}
+    from .autoplace_session import _is_header
     for r in cell.srefs:
-        if not r.label:
-            continue
+        if not r.label or _is_header(r.label, None, r.cell_name):
+            continue                    # the header pins reach their pads by bond
         for pin, xy in _pinned_points(lib, r.cell_name, 1, _xf(r)):
             n = names.get(f"{r.label}.{pin}")
             if n in io.values():

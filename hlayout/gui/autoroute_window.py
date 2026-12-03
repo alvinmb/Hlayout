@@ -220,6 +220,10 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         ttk.Button(b, text="Close", command=self.close).pack(side="right")
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.reload()
+        # the track widths are the design's, not just this run's: saved the
+        # moment they are typed, so Interactive Route draws at them too
+        for key in ("signal_width", "power_width"):
+            self.v[key].trace_add("write", lambda *_a, k=key: self._save_width(k))
 
     # ---------------------------------------------------------------- state
     @property
@@ -261,6 +265,15 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         self.nets_label.config(text=f"{len(names)} named pads, {len(nets)} nets"
                                if names else "No net names -- read the netlist first "
                                              "(Tools > Read Netlist...)")
+
+    def _save_width(self, key):
+        try:
+            v = float(self.v[key].get())
+        except (ValueError, tk.TclError):
+            return
+        if v <= 0 or float(self.session.freerouting_rules().get(key, 0)) == v:
+            return
+        self.session.set_freerouting_rules(**{key: v})
 
     def _collect(self):
         """(rules, own settings) from the fields; ValueError on a bad number."""

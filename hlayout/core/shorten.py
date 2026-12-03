@@ -313,7 +313,7 @@ def shorten_tracks(library, cell, layers: Tuple[int, int], clearance: float,
                    min_gain: float = 200.0, min_gain_frac: float = 0.05,
                    max_passes: int = 3, window: float = 1500.0, slack: float = 0.0,
                    max_changes: Optional[int] = None, pad_nets: Optional[dict] = None,
-                   progress=None) -> Dict:
+                   progress=None, extra_pins=None) -> Dict:
     """Shorten the routing of ``cell`` (see the module doc); edits it in
     place. ``keepouts`` = {layer: [shapely geometry]}; ``keepin`` = the
     area tracks must stay in (substrate), ``keepin_b`` = the area the 2nd
@@ -351,7 +351,7 @@ def shorten_tracks(library, cell, layers: Tuple[int, int], clearance: float,
 
     for _pass in range(max_passes):
         tracer = NetTracer(library, cell, list(lays), dielectric_layer=dielectric_layer,
-                           fill_datatype=fill_datatype)
+                           fill_datatype=fill_datatype, extra_pins=extra_pins)
         geoms, nodes = tracer._geoms, tracer.nodes
         # which design nets each piece of copper carries: with net names,
         # "the chain's own net" means copper carrying exactly that one net

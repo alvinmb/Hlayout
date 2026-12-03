@@ -233,3 +233,25 @@ def test_a_locked_io_pad_is_kept_by_the_wizard_and_unlocks_again():
     assert s.unlock_parts("IO.*") == []
     s.edge_io_pads(n=4, sides="B", pitch=2540, pad_w=300, pad_l=600, edge_margin=1000)
     assert _pads(s)["2"][1] == 1000
+
+
+def test_the_header_pins_follow_an_optimised_or_swapped_pinout():
+    """Optimise / Swap rename IO.<pin>; the header's own pins (J1.<pin>, from
+    the netlist) follow, so each header pin is on its I/O pad's net -- not
+    left on the old pin, where its SLI ran off to the nearest copper."""
+    from hlayout.io.techfile import load_net_names
+    s = _sli_board()
+    s.new_cell("HDR")
+    s.rect(58, -50, -50, 50, 50, pin="1")
+    s.use_cell("TOP")
+    s.sref("HDR", (6000, -1000)).label = "J1"
+    names = load_net_names(s.library)
+    names.update({"J1.5": "S", "J1.3": "P"})
+    s.set_net_names(names)
+    moved = {c["net"]: c["pin"] for c in s.optimize_io_pins()["changes"] if c["net"]}
+    n = load_net_names(s.library)
+    assert n[f"J1.{moved['S']}"] == "S"
+    assert n["J1.5"].startswith("unconnected")
+    s.swap_header_pins("3", "4")
+    n = load_net_names(s.library)
+    assert n["J1.4"] == "P" and n["J1.3"].startswith("unconnected")

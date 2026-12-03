@@ -801,10 +801,47 @@ class HybridMixin:
             else:
                 names.pop(k, None)
             changed += 1
-        if changed:
+        synced = self._sync_header_names(names, cell_name)
+        if changed or synced:
             save_net_names(self.library, names)
             self._notify()
         return changed
+
+    def _header_refs(self, cell_name: Optional[str] = None) -> list:
+        """Ref-des of the module header / package placed in the cell (J1,
+        J30 ...) that the design's net names give pins to."""
+        from .autoplace_session import _is_header
+        from ..io.techfile import load_net_names
+        cell = self.library.cells.get(cell_name or self.current_cell_name or "")
+        if cell is None:
+            return []
+        names = load_net_names(self.library)
+        keys = {k.split(".", 1)[0] for k in names}
+        return [r.label for r in cell.srefs
+                if r.label and r.label in keys and _is_header(r.label, None, r.cell_name)]
+
+    def _sync_header_names(self, names: dict, cell_name: Optional[str] = None) -> int:
+        """The header's own pins follow the pinout: <header>.<pin> takes the
+        net of IO.<pin> (no net: the pin is left unconnected), so the header
+        pin, its I/O pad and the bond between them are one net and Back-
+        annotate / the netlist agree. Edits ``names`` in place; how many
+        header pins changed."""
+        n = 0
+        pins = {k.split(".", 1)[1] for k in names if k.startswith("IO.")}
+        for h in self._header_refs(cell_name):
+            pins_h = pins | {k.split(".", 1)[1] for k in names if k.startswith(h + ".")}
+            for p in pins_h:
+                want = names.get(f"IO.{p}")
+                key = f"{h}.{p}"
+                have = names.get(key)
+                if want:
+                    if have != want:
+                        names[key] = want
+                        n += 1
+                elif have and not have.lower().startswith("unconnected"):
+                    names[key] = f"unconnected-({h}-Pad{p})"
+                    n += 1
+        return n
 
     def set_resistor_keepout(self, oversize: float, redraw: bool = True) -> dict:
         """Set the printed resistors' dielectric keep-out oversize (Resistor
@@ -948,6 +985,7 @@ class HybridMixin:
                 names.pop(k, None)
             else:
                 names[k] = v
+        self._sync_header_names(names, cell_name)
         save_net_names(self.library, names)
         self._notify()
         return {"a": str(a), "b": str(b), "net_a": vb or "", "net_b": va or ""}

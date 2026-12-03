@@ -140,7 +140,15 @@ class IRouteTool:
             return (f"Rip Up One Connection: click a track or route to take that one "
                     f"connection out (Ctrl+Z puts it back) -- {self.left()}; Esc leaves")
         adv = "on" if self.auto_advance else "off"
-        wd = f", width {dbu_to_mm(self.width):g} mm" if self.width else ""
+        if self.width:
+            wd = f", width {dbu_to_mm(self.width):g} mm (W)"
+        else:
+            try:
+                R = self.app.session.freerouting_rules()
+                wd = (f", width {dbu_to_mm(float(R['signal_width'])):g} / power "
+                      f"{dbu_to_mm(float(R['power_width'])):g} mm (Autoroute)")
+            except Exception:
+                wd = ""
         marks = ""
         if self.movable or self.fixed:
             marks = (f"; may move: {self._names(self.movable) or 'nothing'}"
@@ -512,16 +520,32 @@ class IRouteTool:
         else:
             self._say(self.hint())
 
+    def auto_width(self, net=None) -> float:
+        """The Autoroute track width (DBU) for ``net``: the power width for
+        a power net, else the signal width."""
+        R = self.app.session.freerouting_rules()
+        power = {str(n).strip().upper() for n in (R.get("power_nets") or [])}
+        key = "power_width" if net and str(net).strip().upper() in power else "signal_width"
+        return float(R.get(key) or R.get("signal_width") or 300)
+
     def ask_width(self):
+        net = (self.picked or self.hover or {}).get("net")
         try:
             from tkinter import simpledialog
-            cur = dbu_to_mm(self.width) if self.width else 0
-            v = simpledialog.askfloat("Interactive Route", "Track width, mm (0 = the net's own):",
-                                      initialvalue=cur, minvalue=0, parent=self.canvas)
+            auto = self.auto_width(net)
+            cur = dbu_to_mm(self.width) if self.width else dbu_to_mm(auto)
+            v = simpledialog.askfloat(
+                "Interactive Route",
+                f"Track width, mm (Autoroute: {dbu_to_mm(auto):g} mm"
+                + (f" for {net}" if net else "") + "; 0 = follow Autoroute):",
+                initialvalue=cur, minvalue=0, parent=self.canvas)
         except Exception:
             return
         if v is not None:
-            self.set_width(v * 1000.0 if v > 0 else None)
+            # the Autoroute width itself: keep following Autoroute (power nets
+            # then still get the power width)
+            w = v * 1000.0
+            self.set_width(None if v <= 0 or abs(w - auto) < 0.5 else w)
 
     def toggle_advance(self):
         self.auto_advance = not self.auto_advance

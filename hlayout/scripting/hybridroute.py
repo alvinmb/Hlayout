@@ -1214,6 +1214,10 @@ def unroute(session, cell_name: Optional[str] = None, keep_locked: bool = False)
                 continue
             keep.append(sh)
         cell.shapes[:] = keep
+        # what a crossover leaves when it isn't on the Hybrid Route list any
+        # more (an interactive route, a clean-up that moved it, a design
+        # saved part-way): its local dielectric strip and COND2 lands
+        out["strips"], out["lands"] = _drop_crossover_leftovers(session, cell, la, lb, diel)
         old.pop(name, None)
         lib.tech_params[ADDED_KEY] = json.dumps(old)
         if not keep_locked:
@@ -1222,6 +1226,54 @@ def unroute(session, cell_name: Optional[str] = None, keep_locked: bool = False)
             _save_routes(lib, name, {})
     session._notify()
     return out
+
+
+def _drop_crossover_leftovers(session, cell, la, lb, diel) -> tuple:
+    """After the tracks are out: every local dielectric strip (a fill-datatype
+    shape on the dielectric layer, narrow one way) with no 2nd-conductor
+    copper over it, and every small unpinned 2nd-conductor land (a crossover
+    contact, 1 mm across at most) that no copper on that layer touches and no
+    wire bond lands on, are taken out. Returns (strips, lands) removed."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from ..core.maskops import shape_to_shapely
+    if lb is None or lb == la:
+        return 0, 0
+    fill = getattr(session, "DIELECTRIC_FILL_DATATYPE", None)
+    try:
+        blay = session._bond_layer()
+    except Exception:
+        blay = -1
+    ends = [tuple(p) for sh in cell.shapes
+            if isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2 for p in sh.points]
+
+    def small_land(sh):
+        if not isinstance(sh, (Rectangle, Polygon)) or sh.layer != lb or getattr(sh, "pin", ""):
+            return False
+        x0, y0, x1, y1 = sh.bbox()
+        if x1 - x0 > 1000 or y1 - y0 > 1000:
+            return False
+        return not any(x0 - 2 <= p[0] <= x1 + 2 and y0 - 2 <= p[1] <= y1 + 2 for p in ends)
+    lands = [sh for sh in cell.shapes if small_land(sh)]
+    others = [g for g in (shape_to_shapely(sh) for sh in cell.shapes
+                          if sh.layer == lb and not any(sh is l_ for l_ in lands))
+              if g is not None]
+    c2 = unary_union(others) if others else None
+    lone = {id(sh) for sh in lands
+            if c2 is None or shape_to_shapely(sh) is None
+            or shape_to_shapely(sh).distance(c2) > 1}
+    strips = set()
+    if diel is not None and diel >= 0 and fill is not None:
+        for sh in cell.shapes:
+            if sh.layer != diel or getattr(sh, "datatype", 0) != fill:
+                continue
+            g = shape_to_shapely(sh)
+            b = g.bounds if g is not None else None
+            if b and min(b[2] - b[0], b[3] - b[1]) < 3000 and (c2 is None or not g.intersects(c2)):
+                strips.add(id(sh))
+    if lone or strips:
+        cell.shapes[:] = [sh for sh in cell.shapes if id(sh) not in lone and id(sh) not in strips]
+    return len(strips), len(lone)
 
 
 def unrouted_text(u) -> str:
@@ -1268,24 +1320,36 @@ def finish(session, cell_name, shorten=None, dejog=None, orthogonal=None,
 
 
 def tidy(session, cell_name, dejog=None, orthogonal=None, clearance=None) -> dict:
-    """The clean-up after a PathFinder / shape-router route: remove jogs only
-    (the via and track-shortening clean-ups don't understand the local
-    crossovers). ``clearance`` is the hybrid minimum space, so a track that
-    slides keeps the thick-film spacing, not the looser Freerouting one.
-    remove_jogs puts everything back if any two nets would join."""
+    """The clean-up after a PathFinder / shape-router route: shorten the
+    tracks -- each on its own conductor, no vias added or taken away (the
+    via clean-up doesn't understand the local crossovers; a re-laid 2nd-
+    conductor bridge stays on its dielectric strip) -- then remove jogs.
+    ``clearance`` is the hybrid minimum space, so moved copper keeps the
+    thick-film spacing, not the looser Freerouting one. Both put
+    everything back if any two nets would join."""
     R = session.freerouting_rules()
     dejog = R.get("remove_jogs", True) if dejog is None else dejog
-    if not dejog:
+    shorten = R.get("shorten_tracks", True)
+    if not dejog and not shorten:
         return {}
     over = {"keepout_bodies": True}
     if orthogonal is not None:
         over["snap_90"] = bool(orthogonal)
     if clearance:
         over["clearance"] = max(float(clearance), float(R.get("clearance", 0) or 0))
+    out = {}
+    if shorten:
+        try:
+            out["shorten"] = session.shorten_tracks(cell_name=cell_name, no_vias=True, **over)
+        except Exception as e:
+            out["shorten"] = {"error": str(e)}
+    if not dejog:
+        return out
     try:
-        out = {"dejog": session.remove_jogs(cell_name=cell_name, **over)}
+        out["dejog"] = session.remove_jogs(cell_name=cell_name, **over)
     except Exception as e:
-        return {"dejog": {"error": str(e)}}
+        out["dejog"] = {"error": str(e)}
+        return out
     # remove_jogs may slide a leg onto a track of the same net (it only
     # refuses joining two nets): drop the copy and the doubled-up points
     try:

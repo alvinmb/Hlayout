@@ -240,6 +240,34 @@ class HybridCommandsMixin:
                         f"{r['added']} router-added and {r.get('interactive', 0)} "
                         "interactive-route shape(s) deleted -- Ctrl+Z to undo")
 
+    def shorten_tracks_cmd(self):
+        """Tools > Shorten Tracks: straighten detours and pull corners tight
+        in the routing there is (Ctrl+Z undoes). With a full dielectric
+        sheet a re-laid run may change conductor through new vias; with
+        local crossovers each track stays on its own conductor."""
+        from ..io.techfile import dielectric_layer_number
+        s = self.session
+        name = self.canvas.cell_name
+        try:
+            diel = dielectric_layer_number(s.library)
+            full = diel >= 0 and s._has_full_dielectric(s.library.get_cell(name), diel)
+            self.status.set("Shortening tracks...")
+            self.update_idletasks()
+            r = s.shorten_tracks(cell_name=name, keepout_bodies=True, no_vias=not full)
+        except LayoutError as e:
+            dialogs.show_error("Shorten Tracks", str(e), parent=self)
+            return
+        self.canvas.recalc_sli()
+        self.refresh_all()
+        if r.get("undone"):
+            self.status.set("Shorten Tracks: put back -- the new routing would have joined "
+                            "two nets")
+        elif r["tracks"]:
+            self.status.set(f"Shorten Tracks: {r['tracks']} run(s) re-laid, "
+                            f"{(r['before'] - r['after']) / 1000:.2f} mm shorter -- Ctrl+Z to undo")
+        else:
+            self.status.set("Shorten Tracks: nothing could be made shorter")
+
     def fan_out_die_bonds(self):
         """Tools > Fan Out Die Bonds...: a bond finger and a wire bond for
         every die pad with a net, round each placed bare die (see

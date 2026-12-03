@@ -80,7 +80,12 @@ class NetTracer:
     """Build once for a cell, then trace any number of seeds."""
 
     def __init__(self, library, cell, conductor_layers: Iterable[int],
-                 dielectric_layer: Optional[int] = None, fill_datatype: int = 1):
+                 dielectric_layer: Optional[int] = None, fill_datatype: int = 1,
+                 extra_pins=None):
+        """``extra_pins``: [((x, y), "REF.PIN")] -- pins reached off the
+        conductors, named on the copper under the point: a bare die's pad
+        at the far end of its wire bond (the bond finger), so a track from
+        finger to finger still carries its net."""
         from shapely.ops import unary_union
         from shapely.strtree import STRtree
 
@@ -152,6 +157,14 @@ class NetTracer:
                     self._pin_box.setdefault(name, g.bounds)
                     self.node_pins.setdefault(j, []).append(name)
                     break
+        for (x, y), name in extra_pins or ():
+            if name in self.pin_node:
+                continue
+            j = self.node_at(x, y, tol=2.0)
+            if j is not None:
+                self.pin_node[name] = j
+                self._pin_box[name] = (x, y, x, y)
+                self.node_pins.setdefault(j, []).append(name)
 
     def pin_box(self, name):
         """(x0, y0, x1, y1) of the named pad, or None."""

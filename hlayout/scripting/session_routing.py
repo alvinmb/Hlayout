@@ -956,8 +956,10 @@ class RoutingMixin:
                          keepouts=keep, keepin=keepin, keepin_b=keepin_b,
                          dielectric_layer=diel if diel >= 0 else None,
                          fill_datatype=fill_dt, via_size=vspec["pad"], via_margin=margin,
-                         make_via=make_via, remove_via=remove_via, progress=progress,
-                         pad_nets=load_net_names(self.library) or None)
+                         make_via=None if R.get("no_vias") else make_via,
+                         remove_via=None if R.get("no_vias") else remove_via,
+                         progress=progress, pad_nets=load_net_names(self.library) or None,
+                         extra_pins=self._bond_pins(cell))
             if res["tracks"] and diel >= 0 and self._has_full_dielectric(cell, diel):
                 try:
                     self.generate_dielectric(cell_name=name)
