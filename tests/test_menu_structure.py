@@ -2185,3 +2185,52 @@ def test_interactive_route_panel_floats_moves_and_goes_with_the_tool(monkeypatch
         assert app._ir_panel is None
     finally:
         app.destroy()
+
+
+def test_zoom_window_and_pan_suspend_interactive_route_not_end_it(monkeypatch):
+    # View > Zoom Window / Pan from Interactive Route: the pick, the panel and
+    # the tool stay; the view tool hands back to Interactive Route
+    import types
+    import hlayout.io.app_settings as AS
+    store = {}
+    monkeypatch.setattr(AS, "get_setting", lambda k, path=None: store.get(k))
+    monkeypatch.setattr(AS, "set_setting", lambda k, v, path=None: store.__setitem__(k, v))
+    app = _make_app()
+    try:
+        c = app.canvas
+        app.mode_var.set("iroute")
+        app._on_mode_change()
+        app.update()
+        tool = c.iroute_tool
+        tool.picked = {"net": "N1", "a": (0, 0), "b": (1000, 0), "length": 1000.0}
+        tool.waypoints = [(500, 0)]
+        for view in ("zoomwin", "pan"):
+            app.mode_var.set(view)
+            app._on_mode_change()
+            app.update()
+            assert c.draw_mode == view and c._resume_iroute
+            assert app._ir_panel is not None and app._ir_panel.winfo_exists()
+            assert tool.picked is not None and tool.waypoints == [(500, 0)]
+            if view == "zoomwin":
+                c._zoomwin_start = (10, 10)
+                c._finish_zoomwin(types.SimpleNamespace(x=200, y=150))
+            else:
+                c._on_release(types.SimpleNamespace(x=0, y=0))
+            app.update()
+            assert c.draw_mode == "iroute" and app.mode_var.get() == "iroute"
+            assert tool.picked is not None and tool.waypoints == [(500, 0)]
+        # Esc out of a view tool goes back too
+        app.mode_var.set("zoomwin")
+        app._on_mode_change()
+        c.cancel_draw()
+        assert c.draw_mode == "iroute" and tool.picked is not None
+        # a real tool change still ends Interactive Route
+        app.mode_var.set("zoomwin")
+        app._on_mode_change()
+        app.mode_var.set("select")
+        app._on_mode_change()
+        app.update()
+        assert c.draw_mode == "select" and not c._resume_iroute
+        assert tool.picked is None and app._ir_panel is None
+    finally:
+        app.destroy()

@@ -509,8 +509,37 @@ class LayoutCanvas(tk.Canvas):
         self.redraw()
 
     # --- interactive drawing: mode control -------------------------------
+    #: view tools that may be used in the middle of Interactive Route: it is
+    #: suspended, not left, and comes back as it was when they finish
+    VIEW_MODES = ("zoomwin", "pan")
+    _resume_iroute = False
+
+    def _view_mode_switch(self, mode):
+        self.draw_mode = mode
+        self._pan_start = None
+        self._zoomwin_start = None
+        self.delete("zoomwin_box")
+        self.configure(cursor="fleur" if mode == "pan" else "crosshair")
+        self.redraw()
+        self.on_mode_status(self._mode_hint())
+        self.on_draw_mode_changed(mode)
+
     def set_mode(self, mode):
         """Switch the active drawing tool: select, rect, poly, path, text, sref, aref, zoomwin, route, wire_bond, iroute."""
+        if mode in self.VIEW_MODES and self.iroute_tool is not None and \
+                (self.draw_mode == "iroute" or self._resume_iroute):
+            # Zoom Window / Pan from Interactive Route: suspend it, keep its
+            # pick, preview, marks and panel
+            self._resume_iroute = True
+            self._view_mode_switch(mode)
+            return
+        if mode == "iroute" and self._resume_iroute:
+            self._resume_iroute = False         # back from a view tool, as it was
+            self._view_mode_switch("iroute")
+            return
+        if self._resume_iroute and self.iroute_tool is not None:
+            self._resume_iroute = False         # another tool: Interactive Route ends
+            self.iroute_tool.deactivate()
         if self.draw_mode == "iroute" and self.iroute_tool is not None:
             self.iroute_tool.deactivate()       # leaving Interactive Route
             self.draw_mode = "select"
@@ -736,6 +765,9 @@ class LayoutCanvas(tk.Canvas):
             self.redraw()
             self.on_mode_status(self._mode_hint())
             self.on_draw_mode_changed("select")
+            return
+        if self._resume_iroute and self.draw_mode in self.VIEW_MODES:
+            self.set_mode("iroute")             # Esc out of Zoom Window / Pan: back to it
             return
         if self._carry is not None:
             self._finish_carry(False)
@@ -2081,6 +2113,8 @@ class LayoutCanvas(tk.Canvas):
     def _on_release(self, e):
         if self.draw_mode == "pan":
             self._pan_end_evt(e)
+            if self._resume_iroute:
+                self.set_mode("iroute")         # a pan from Interactive Route: one drag
             return
         if self.draw_mode == "zoomwin":
             self._finish_zoomwin(e)
@@ -2183,7 +2217,7 @@ class LayoutCanvas(tk.Canvas):
             x0, y0 = self.to_dbu(sx, sy)
             x1, y1 = self.to_dbu(e.x, e.y)
             self.zoom_to_window(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        self.set_mode("select")
+        self.set_mode("iroute" if self._resume_iroute else "select")
 
     def _aref_bbox(self, ref):
         """Bounding box (DBU) of an ARef, unioning every array position's
@@ -2925,13 +2959,32 @@ class LayoutCanvas(tk.Canvas):
             return out
         if getattr(shape, "pin", "") or not isinstance(shape, (Rectangle, Polygon)):
             return []
+        # only a bond finger / jumper land carries bond ends: copper on a
+        # routing conductor, finger-sized -- not the substrate outline, a
+        # keep-out or a big conductor area, which would drag every bond
+        # whose end lies anywhere inside its box
+        try:
+            from ..io.techfile import load_route_rules
+            from ..scripting.fanout import is_finger
+            rr = load_route_rules(self.library)
+            route = {int(rr.get("layer_a", -1)), int(rr.get("layer_b", -1))} - {-1}
+        except Exception:
+            return []
+        if not is_finger(shape, route):
+            return []
+        from ..scripting.fanout import FINGER_MAX_AREA
+        if (x1 - x0) * (y1 - y0) > FINGER_MAX_AREA:
+            return []
         for b in bonds:                               # a finger: its bonds' ends
-            for k, p in enumerate(b.points):
-                if x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1:
-                    out.append(("end", b, list(b.points), k))
-                    d = disc_at(p)
-                    if d is not None:
-                        out.append(("shape", d, _geom_snapshot("shape", d), None))
+            ks = [k for k, p in enumerate(b.points)
+                  if x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1]
+            if len(ks) != 1:
+                continue                              # a bond doesn't start and end on one finger
+            k = ks[0]
+            out.append(("end", b, list(b.points), k))
+            d = disc_at(b.points[k])
+            if d is not None:
+                out.append(("shape", d, _geom_snapshot("shape", d), None))
         return out
 
     def _bond_session(self):
@@ -3559,8 +3612,8 @@ class LayoutCanvas(tk.Canvas):
         self._draw_sli()
         self._draw_reroute_target()
         self._draw_issue_markers()
-        if self.draw_mode == "iroute" and self.iroute_tool is not None:
-            self.iroute_tool.draw()
+        if (self.draw_mode == "iroute" or self._resume_iroute) and self.iroute_tool is not None:
+            self.iroute_tool.draw()             # its preview stays up while zooming / panning
 
     # --- Straight-line interconnects (Auto Place) ----------------------------
     #: net class -> SLI colour (signal yellow: white read as a wire bond on

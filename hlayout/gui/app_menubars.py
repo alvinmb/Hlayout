@@ -842,7 +842,7 @@ class MenuBarsMixin:
         for w in bar.winfo_children():
             w.destroy()
         mode = self.mode_var.get()
-        if mode != "iroute":
+        if mode != "iroute" and not getattr(self.canvas, "_resume_iroute", False):
             self._close_iroute_panel()          # the floating panel goes with the tool
 
         def cancel_btn():

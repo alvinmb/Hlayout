@@ -266,3 +266,16 @@ def test_dragging_a_finger_takes_its_bond_ends_and_discs(rig):
 def FO_orphans(rig):
     from hlayout.scripting import fanout as FO
     return [x for x in FO.orphan_fingers(rig.s, rig.s.current_cell_name)]
+
+
+def test_dragging_the_substrate_outline_leaves_the_bonds_alone(rig):
+    """A big unpinned rectangle -- the substrate outline, a keep-out -- is not
+    a bond finger: dragging it must not pull the end of every bond whose end
+    lies inside its box (nor the die-end discs)."""
+    big = rig.cell.add_rectangle(57, -50000, -50000, 50000, 50000)
+    assert rig.f._bond_attachments(big) == []
+    before = [list(b.points) for b in rig.bonds]
+    discs = [d.bbox() for d in rig.cell.shapes if d.layer == rig.blay and d not in rig.bonds]
+    _drag(rig.f, big, -800, 700)
+    assert [list(b.points) for b in rig.bonds] == before
+    assert [d.bbox() for d in rig.cell.shapes if d.layer == rig.blay and d not in rig.bonds] == discs
