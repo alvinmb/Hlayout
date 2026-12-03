@@ -32,10 +32,12 @@ import math
 from typing import Optional
 
 from ..core.errors import LayoutError
-from ..core.shapes import Path, Rectangle
+from ..core.shapes import Path, Polygon, Rectangle
 from .autoplace_session import _body_bbox, _xf
 
 DEFAULTS = {"finger_w": 250.0, "finger_l": 400.0, "spacing": 150.0, "gap": 250.0}
+#: the largest copper polygon taken for a round finger (a 1 mm land)
+FINGER_MAX_AREA = 1_000_000.0
 
 
 def _unconnected(net):
@@ -138,12 +140,35 @@ def predict_fingers(body, pads, use, fw, fl, sp, gp, lo, tan_a):
     return out
 
 
+def finger_size(br, shape=None, finger_w=None, finger_l=None, finger_d=None):
+    """(shape, fw, fl) of the bond finger: a round finger is its diameter
+    both ways. ``br`` the bond rules; the arguments override them."""
+    shape = (shape or br.get("finger_shape") or "round").lower()
+    if shape == "round":
+        d = float(finger_d if finger_d is not None else br.get("finger_d", 150))
+        return "round", d, d
+    fw = float(finger_w if finger_w is not None else br.get("finger_w", DEFAULTS["finger_w"]))
+    fl = float(finger_l if finger_l is not None else br.get("finger_l", DEFAULTS["finger_l"]))
+    return "rect", fw, fl
+
+
+def is_finger(sh, route, max_area=None) -> bool:
+    """A bond finger / jumper land: unpinned copper on a routing layer, a
+    rectangle or a round land (a polygon), no bigger than ``max_area``."""
+    if not isinstance(sh, (Rectangle, Polygon)) or sh.layer not in route \
+            or getattr(sh, "pin", ""):
+        return False
+    if max_area is None:
+        max_area = FINGER_MAX_AREA
+    x0, y0, x1, y1 = sh.bbox()
+    return isinstance(sh, Rectangle) or (x1 - x0) * (y1 - y0) <= max_area
+
+
 def fan_params(session, finger_w=None, finger_l=None, spacing=None, gap=None):
     """(fw, fl, sp, gp, lo, hi, tan_a) as fan_out() uses them."""
     from ..io.techfile import load_bond_rules
     br = load_bond_rules(session.library)
-    fw = float(DEFAULTS["finger_w"] if finger_w is None else finger_w)
-    fl = float(DEFAULTS["finger_l"] if finger_l is None else finger_l)
+    _shape, fw, fl = finger_size(br, finger_w=finger_w, finger_l=finger_l)
     sp = float(DEFAULTS["spacing"] if spacing is None else spacing)
     if gap is None:
         try:
@@ -165,7 +190,8 @@ def fan_params(session, finger_w=None, finger_l=None, spacing=None, gap=None):
 def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool = False,
             finger_w: Optional[float] = None, finger_l: Optional[float] = None,
             spacing: Optional[float] = None, gap: Optional[float] = None,
-            layer=None) -> dict:
+            layer=None, finger_shape: Optional[str] = None,
+            finger_d: Optional[float] = None) -> dict:
     from ..io.techfile import load_bond_rules, load_net_names
     lib = session.library
     name = cell_name or session.current_cell_name
@@ -181,8 +207,11 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
     if blay < 0:
         raise LayoutError("no wire-bond layer -- set it in Setup > Technology Properties, "
                           "Wire Bonds tab")
-    fw = float(DEFAULTS["finger_w"] if finger_w is None else finger_w)
-    fl = float(DEFAULTS["finger_l"] if finger_l is None else finger_l)
+    fshape, fw, fl = finger_size(br, finger_shape, finger_w, finger_l, finger_d)
+    # an old fan-out's fingers may be bigger than the new ones (round
+    # 150 replacing rectangles): take them off as well
+    old_area = 4 * max(fw * fl, DEFAULTS["finger_w"] * DEFAULTS["finger_l"],
+                       float(br.get("finger_w", 0)) * float(br.get("finger_l", 0)))
     sp = float(DEFAULTS["spacing"] if spacing is None else spacing)
     if gap is None:
         # the router keeps every track clear of a die by die_keepout; a
@@ -222,7 +251,7 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
                           f"cell has pads on the die pad layers {pad_layers})")
 
     report = {"dies": {}, "fingers": 0, "skipped": {}, "overlaps": [], "layer": flay,
-              "cell": name}
+              "cell": name, "shape": fshape}
     # other parts' footprints and copper the new fingers should keep clear of
     others = []
     try:
@@ -249,7 +278,8 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
         # leaves no orphans round these dies
         near = [r for r, _p in dies]
         report["orphans_removed"] = remove_orphan_fingers(
-            session, name, near_refs=near, reach=hi + fl, max_area=4 * fw * fl)
+            session, name, near_refs=near, reach=hi + max(fl, DEFAULTS["finger_l"]),
+            max_area=old_area)
         for r, pads in dies:
             f = _xf(r)
             body = _body_bbox(lib, r.cell_name, skip_layers={blay}) or (-500, -500, 500, 500)
@@ -274,12 +304,12 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
                         break
                     cell.shapes[:] = [
                         sh for sh in cell.shapes
-                        if not (isinstance(sh, Rectangle) and sh.layer == flay
+                        if not (isinstance(sh, (Rectangle, Polygon)) and sh.layer == flay
                                 and not getattr(sh, "pin", "")
                                 and sh.bbox()[0] <= far[0] <= sh.bbox()[2]
                                 and sh.bbox()[1] <= far[1] <= sh.bbox()[3]
                                 and (sh.bbox()[2] - sh.bbox()[0]) * (sh.bbox()[3] - sh.bbox()[1])
-                                <= 4 * fw * fl)]
+                                <= old_area)]
             made = []
             for p, (fc, rect) in sorted(predict_fingers(body, pads, use, fw, fl, sp, gp, lo,
                                                         tan_a).items()):
@@ -297,7 +327,11 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
                 except LayoutError as e:
                     report["skipped"][f"{r.label}.{p}"] = str(e)
                     continue
-                cell.add_rectangle(flay, *wr)
+                if fshape == "round":
+                    cell.add_circle(flay, ((wr[0] + wr[2]) / 2.0, (wr[1] + wr[3]) / 2.0),
+                                    fw / 2.0, segments=32)
+                else:
+                    cell.add_rectangle(flay, *wr)
                 made.append(p)
                 for o, ob in others:
                     if o is r:
@@ -353,7 +387,7 @@ def orphan_fingers(session, cell_name: str, near_refs=None, reach: Optional[floa
     copper = [sh for sh in cell.shapes if sh.layer in route]
     out = []
     for sh in copper:
-        if not isinstance(sh, Rectangle) or getattr(sh, "pin", ""):
+        if not isinstance(sh, (Rectangle, Polygon)) or getattr(sh, "pin", ""):
             continue
         x0, y0, x1, y1 = sh.bbox()
         if (x1 - x0) * (y1 - y0) > max_area:
@@ -435,8 +469,7 @@ def carry_bonds(session, cell_name: str, moved: dict, tol: float = 2.0) -> dict:
     bonds = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer == blay
              and len(sh.points) == 2]
     balls = [sh for sh in cell.shapes if isinstance(sh, Polygon) and sh.layer == blay]
-    fingers = [sh for sh in cell.shapes if isinstance(sh, Rectangle) and sh.layer in route
-               and not getattr(sh, "pin", "")]
+    fingers = [sh for sh in cell.shapes if is_finger(sh, route)]
     # every die pad in the cell, where it was before anything moved
     old_pads = []
     for r in cell.srefs:
@@ -592,8 +625,7 @@ def die_fanout(session, cell_name: str, refs, tol: float = 2.0) -> list:
                 return ref
         return None
     balls = [sh for sh in cell.shapes if isinstance(sh, Polygon) and sh.layer == blay]
-    fingers = [sh for sh in cell.shapes if isinstance(sh, Rectangle) and sh.layer in route
-               and not getattr(sh, "pin", "")]
+    fingers = [sh for sh in cell.shapes if is_finger(sh, route)]
     out, seen = [], set()
 
     def take(sh):

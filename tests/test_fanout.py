@@ -19,14 +19,15 @@ from hlayout.io.techfile import load_bond_rules, load_route_rules, save_bond_rul
 from hlayout.scripting import Session
 
 
-def _die_board(rotation=0):
+def _die_board(rotation=0, finger_shape="rect"):
     """An 8-pad dual-in-line die (like OP249: pads 1-4 down the left, 5-8
     up the right) on a 1st-conductor attach pad, placed as U1."""
     s = Session.new("FAN")
     rr = load_route_rules(s.library); rr.update(layer_a=3, layer_b=5, boundary_layer=57)
     save_route_rules(s.library, rr)
     br = load_bond_rules(s.library)
-    br.update(layer=59, width=30, pad=100, min_length=300, max_length=5000, die_pad_layers=[58])
+    br.update(layer=59, width=30, pad=100, min_length=300, max_length=5000, die_pad_layers=[58],
+              finger_shape=finger_shape)
     save_bond_rules(s.library, br)
     s.new_cell("PAD")
     s.rect(58, -50, -50, 50, 50)
@@ -288,3 +289,44 @@ def test_dragging_a_die_on_the_canvas_takes_its_fan_out_along_live():
     finally:
         root.destroy()
 
+
+
+
+def test_round_fingers_are_drawn_carried_refitted_and_replaced():
+    """Bond rules finger_shape "round" (the default): a 150 um round land
+    under each bond end; moving the die carries the lands; Fit Bonds and
+    Move Bond Finger move them; re-fanning as rectangles leaves no round
+    land behind."""
+    from types import SimpleNamespace
+    from hlayout.core.shapes import Polygon
+    from hlayout.scripting.autoplace_session import apply
+    from hlayout.scripting.fanout import bond_faults
+    s = _die_board(0, finger_shape="round")
+    assert load_bond_rules(s.library)["finger_d"] == 150
+    r = s.fan_out_die_bonds(fit=False)
+    assert r["shape"] == "round" and r["fingers"] == 7
+    lands = [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
+    assert len(lands) == 7 and not _fingers(s)
+    for f in lands:
+        x0, y0, x1, y1 = f.bbox()
+        assert abs((x1 - x0) - 150) <= 2 and abs((y1 - y0) - 150) <= 2
+    assert bond_faults(s, "TOP") == []
+    placer = SimpleNamespace(parts=[SimpleNamespace(ref="U1", cell="DIE", x=5000, y=-3000, rot=90)])
+    info = {"cell": "TOP", "netlist": SimpleNamespace(pad_nets=lambda: {}),
+            "settings": {"fit_bonds": False}}
+    with s._batch():
+        apply(s, placer, info)
+    assert info["carried"] == {"bonds": 7, "fingers": 7}
+    assert bond_faults(s, "TOP") == []
+    s.fit_bonds()
+    assert bond_faults(s, "TOP") == []
+    f = lands[0]
+    x0, y0, x1, y1 = f.bbox()
+    c = ((x0 + x1) / 2, (y0 + y1) / 2)
+    s.move_bond_finger(c, (c[0] + 50, c[1]))
+    assert bond_faults(s, "TOP") == []
+    # (apply() above merged the stub netlist's empty pad nets in)
+    s.set_net_names({f"U1.{p}": f"N{p}" for p in (1, 2, 3, 5, 6, 7, 8)})
+    s.fan_out_die_bonds(fit=False, finger_shape="rect")
+    assert not [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
+    assert len(_fingers(s)) == 7

@@ -33,7 +33,7 @@ from ..core.autoplace import mst
 from ..core.errors import LayoutError
 from ..core.shapes import Path, Polygon, Rectangle
 from .autoplace_session import _body_bbox, _xf, cell_pins, io_pads
-from .fanout import die_pads, fan_params
+from .fanout import die_pads, fan_params, is_finger
 
 #: a bond's length counts this much against the net length it saves, so
 #: of two spots equally good for the net the shorter bond wins
@@ -93,8 +93,7 @@ def _bond_items(session, cell, pad_layers, blay, route, want=None, tol: float = 
     bonds = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer == blay
              and len(sh.points) == 2]
     balls = [sh for sh in cell.shapes if isinstance(sh, Polygon) and sh.layer == blay]
-    fingers = [sh for sh in cell.shapes if isinstance(sh, Rectangle) and sh.layer in route
-               and not getattr(sh, "pin", "")]
+    fingers = [sh for sh in cell.shapes if is_finger(sh, route)]
     items = []
     for sh in bonds:
         a, b = tuple(sh.points[0]), tuple(sh.points[1])

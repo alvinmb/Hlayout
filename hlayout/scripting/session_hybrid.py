@@ -149,6 +149,7 @@ class HybridMixin:
         on (Fan Out Die Bonds, Hybrid Route, one drawn by hand) -- id
         "x,y" of its centre."""
         from ..core.shapes import Path as _P, Rectangle
+        from .fanout import is_finger
         px, py = point
         best = None
         for sh in cell.shapes:
@@ -170,7 +171,7 @@ class HybridMixin:
                 for p in sh.points]
         la, lb = self._route_layers()
         for sh in cell.shapes:
-            if not isinstance(sh, Rectangle) or sh.layer not in (la, lb) or getattr(sh, "pin", ""):
+            if not is_finger(sh, (la, lb)):
                 continue
             x0, y0, x1, y1 = sh.bbox()
             if not (x0 - tol <= px <= x1 + tol and y0 - tol <= py <= y1 + tol):
@@ -683,7 +684,9 @@ class HybridMixin:
     def fan_out_die_bonds(self, cell_name: Optional[str] = None, refs=None,
                           all_pads: bool = False, finger_w: Optional[float] = None,
                           finger_l: Optional[float] = None, spacing: Optional[float] = None,
-                          gap: Optional[float] = None, layer=None, fit: bool = True) -> dict:
+                          gap: Optional[float] = None, layer=None, fit: bool = True,
+                          finger_shape: Optional[str] = None,
+                          finger_d: Optional[float] = None) -> dict:
         """Fan out the placed bare dies: a bond finger on the substrate and
         a wire bond to it for every die pad with a design net (all_pads:
         every pad), in the pads' order round the die so no bonds cross,
@@ -700,7 +703,8 @@ class HybridMixin:
         with self._batch():
             r = fanout.fan_out(self, cell_name=cell_name, refs=refs, all_pads=all_pads,
                                finger_w=finger_w, finger_l=finger_l, spacing=spacing,
-                               gap=gap, layer=layer)
+                               gap=gap, layer=layer, finger_shape=finger_shape,
+                               finger_d=finger_d)
             if fit and r["fingers"]:
                 from .bondfit import fit_bonds
                 r["fitted"] = fit_bonds(self, cell_name=r["cell"], refs=list(r["dies"]))

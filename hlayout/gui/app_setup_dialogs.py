@@ -738,6 +738,26 @@ class SetupDialogsMixin:
         ttk.Entry(form, textvariable=die_var, width=26).grid(
             row=5, column=1, sticky="w", padx=4, pady=4)
 
+        # the substrate bond finger Fan Out Die Bonds draws
+        ttk.Label(form, text="Bond finger:").grid(row=6, column=0, sticky="e", padx=4, pady=4)
+        shape_var = tk.StringVar(value="Round" if rules["finger_shape"] == "round" else "Rectangle")
+        ttk.Combobox(form, textvariable=shape_var, width=12, state="readonly",
+                     values=("Round", "Rectangle")).grid(row=6, column=1, sticky="w", padx=4, pady=4)
+        ttk.Label(form, text="Round finger dia. (mm):").grid(row=7, column=0, sticky="e", padx=4, pady=4)
+        fd_var = tk.DoubleVar(value=dbu_to_mm(rules["finger_d"]))
+        ttk.Spinbox(form, from_=0.05, to=5.0, increment=0.01, width=10,
+                    textvariable=fd_var).grid(row=7, column=1, sticky="w", padx=4, pady=4)
+        ttk.Label(form, text="Rect. finger W x L (mm):").grid(row=8, column=0, sticky="e", padx=4, pady=4)
+        wl = ttk.Frame(form)
+        wl.grid(row=8, column=1, sticky="w", padx=4, pady=4)
+        fw_var = tk.DoubleVar(value=dbu_to_mm(rules["finger_w"]))
+        fl_var = tk.DoubleVar(value=dbu_to_mm(rules["finger_l"]))
+        ttk.Spinbox(wl, from_=0.05, to=5.0, increment=0.01, width=7,
+                    textvariable=fw_var).pack(side="left")
+        ttk.Label(wl, text=" x ").pack(side="left")
+        ttk.Spinbox(wl, from_=0.05, to=5.0, increment=0.01, width=7,
+                    textvariable=fl_var).pack(side="left")
+
         def apply():
             text = layer_var.get().strip()
             try:
@@ -751,8 +771,11 @@ class SetupDialogsMixin:
                 pad = mm_to_dbu(pad_var.get())
                 min_len = mm_to_dbu(min_var.get())
                 max_len = mm_to_dbu(max_var.get())
+                f_d, f_w, f_l = (mm_to_dbu(v.get()) for v in (fd_var, fw_var, fl_var))
             except tk.TclError:
-                return "Width, ball diameter and lengths must be numbers."
+                return "Width, ball diameter, lengths and finger sizes must be numbers."
+            if min(f_d, f_w, f_l) <= 0:
+                return "Finger sizes must be above zero."
             if min(width, pad, min_len, max_len) < 0:
                 return "Values must not be negative."
             if max_len and max_len < min_len:
@@ -761,6 +784,8 @@ class SetupDialogsMixin:
                 "layer": layer, "width": width, "pad": pad,
                 "min_length": min_len, "max_length": max_len,
                 "die_pad_layers": die_layers,
+                "finger_shape": "round" if shape_var.get() == "Round" else "rect",
+                "finger_d": f_d, "finger_w": f_w, "finger_l": f_l,
             })
             self.status.set(
                 "wire bond layer: "

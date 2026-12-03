@@ -732,9 +732,18 @@ DEFAULT_BOND_RULES = {
     "die_pad_layers": [],  # isolated bond-pad layers (bare-die pads, header
                            # pins): never merged with substrate copper by
                            # extract_netlist(), connected only by bonds
+    # the substrate bond finger Fan Out Die Bonds draws: a round land
+    # (no orientation -- it can swing round the die with its bond) or a
+    # rectangle finger_w along the die edge by finger_l outward
+    "finger_shape": "round",
+    "finger_d": 150,    # DBU -- round finger diameter
+    "finger_w": 250,    # DBU -- rectangular finger
+    "finger_l": 400,
 }
 
-_BOND_RULE_KEYS = ("layer", "width", "pad", "min_length", "max_length")
+_BOND_RULE_KEYS = ("layer", "width", "pad", "min_length", "max_length",
+                   "finger_d", "finger_w", "finger_l")
+FINGER_SHAPES = ("round", "rect")
 
 
 def _layer_list(value) -> list:
@@ -775,6 +784,8 @@ def load_bond_rules(library: Library) -> dict:
                     rules[k] = int(data[k])
                 except (TypeError, ValueError):
                     pass
+        if str(data.get("finger_shape", "")).lower() in FINGER_SHAPES:
+            rules["finger_shape"] = str(data["finger_shape"]).lower()
         if "die_pad_layers" in data:
             rules["die_pad_layers"] = _layer_list(data["die_pad_layers"])
         elif "die_pad_layer" in data:          # single-layer form, pre-list
@@ -785,11 +796,17 @@ def load_bond_rules(library: Library) -> dict:
 def save_bond_rules(library: Library, rules: dict) -> None:
     """Write the wire-bond rules into library.tech_params so
     Setup > Save Technology File... / TECH SAVE and the per-design
-    .hlaux sidecar capture them."""
-    out = {k: int(rules.get(k, DEFAULT_BOND_RULES[k])) for k in _BOND_RULE_KEYS}
-    pads = rules.get("die_pad_layers")
-    if pads is None and "die_pad_layer" in rules:
+    .hlaux sidecar capture them. Keys left out keep their saved value."""
+    cur = load_bond_rules(library)
+    out = {k: int(rules.get(k, cur[k])) for k in _BOND_RULE_KEYS}
+    shape = str(rules.get("finger_shape", cur["finger_shape"])).lower()
+    out["finger_shape"] = shape if shape in FINGER_SHAPES else "round"
+    if "die_pad_layers" in rules:
+        pads = rules["die_pad_layers"]
+    elif "die_pad_layer" in rules:
         pads = rules["die_pad_layer"]
+    else:
+        pads = cur["die_pad_layers"]
     out["die_pad_layers"] = _layer_list(pads)
     library.tech_params[BOND_RULES_KEY] = json.dumps(out)
 

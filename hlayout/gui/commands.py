@@ -325,8 +325,11 @@ Attached libraries:
                                        (default as many as fit) centred, pin 1 bottom
                                        left, bottom row L->R then top row R->L.
                                        Session.edge_io_pads()
-    FANOUT [refs=U1,U2] [all=1] [w=<um>] [l=<um>] [spacing=<um>] [gap=<um>] [layer=<n>]
-                                       fan out the placed bare dies: a bond finger and a
+    FANOUT [refs=U1,U2] [all=1] [shape=round|rect] [d=<um>] [w=<um>] [l=<um>]
+           [spacing=<um>] [gap=<um>] [layer=<n>]
+                                       fan out the placed bare dies: a bond finger (round
+                                       d across, or a w x l rectangle; default from the
+                                       Wire Bonds tab) and a
                                        wire bond for every die pad with a net (all=1:
                                        every pad), no bonds crossing, within the bond
                                        rules; re-running replaces them. After Auto Place,
@@ -3000,8 +3003,8 @@ class CommandInterpreter:
 
     def _cmd_fanout(self, args):
         """FANOUT -- bond fingers and wire bonds round the placed bare dies."""
-        usage = ("usage: FANOUT [refs=U1,U2] [all=1] [w=<um>] [l=<um>] [spacing=<um>] "
-                 "[gap=<um>] [layer=<n>] [fit=0|1]")
+        usage = ("usage: FANOUT [refs=U1,U2] [all=1] [shape=round|rect] [d=<um>] [w=<um>] "
+                 "[l=<um>] [spacing=<um>] [gap=<um>] [layer=<n>] [fit=0|1]")
         kw = {}
         for a in args:
             k, eq, v = a.partition("=")
@@ -3015,8 +3018,10 @@ class CommandInterpreter:
                     kw["all_pads"] = v.lower() not in ("0", "false", "no")
                 elif k == "fit":
                     kw["fit"] = v.lower() not in ("0", "false", "no")
-                elif k in ("w", "l", "spacing", "gap"):
-                    kw[{"w": "finger_w", "l": "finger_l"}.get(k, k)] = float(v)
+                elif k in ("w", "l", "d", "spacing", "gap"):
+                    kw[{"w": "finger_w", "l": "finger_l", "d": "finger_d"}.get(k, k)] = float(v)
+                elif k == "shape" and v.lower() in ("round", "rect"):
+                    kw["finger_shape"] = v.lower()
                 elif k == "layer":
                     kw["layer"] = int(v) if v.lstrip("-").isdigit() else v
                 else:
