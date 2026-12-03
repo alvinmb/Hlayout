@@ -240,6 +240,73 @@ class HybridCommandsMixin:
                         f"{r['added']} router-added and {r.get('interactive', 0)} "
                         "interactive-route shape(s) deleted -- Ctrl+Z to undo")
 
+    def backannotate_header_cmd(self, parent=None):
+        """Tools > Back-annotate Header to KiCad...: write the header pinout
+        (the I/O pads' nets) into the KiCad schematic so the next netlist
+        keeps it -- shows what changes, refuses while KiCad is running,
+        keeps a .bak of the schematic, and offers to open the project."""
+        import os
+        import subprocess
+        import sys
+        parent = parent or self
+        title = "Back-annotate Header to KiCad"
+        try:
+            plan = self.session.backannotate_header(apply=False)
+        except LayoutError as e:
+            dialogs.show_error(title, str(e), parent=parent)
+            return None
+        ch = plan.get("changes") or []
+        if not ch:
+            dialogs.show_info(title, f"{plan['ref']} in {os.path.basename(plan['schematic'])} "
+                              "already matches the layout's pinout -- nothing to change.",
+                              parent=parent)
+            return plan
+        if sys.platform.startswith("win"):
+            try:
+                running = [n for n in ("eeschema.exe", "kicad.exe")
+                           if n in subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {n}"],
+                                                  capture_output=True, text=True,
+                                                  timeout=10).stdout.lower()]
+            except Exception:
+                running = []
+            if running:
+                dialogs.show_error(title, "KiCad is running. Close it (or at least the "
+                                   "schematic) first -- it would overwrite the change when "
+                                   "it saves.", parent=parent)
+                return None
+        def fmt(c):
+            was, net = c.get("was") or "(none)", c.get("net") or "(none)"
+            return f"pin {c['pin']:>3}:  {was}  ->  {net}   ({c.get('action', '')})"
+        lines = [f"{plan['ref']} in {plan['schematic']}", ""] + [fmt(c) for c in ch]
+        if plan.get("shared"):
+            lines += ["", "Not edited (wiring shared with something else):"] + \
+                [f"  pin {p}" for p in plan["shared"]]
+        if not dialogs.show_scrollable_text(title, lines, parent=parent, ok_label="Write",
+                                            cancel_label="Cancel"):
+            return None
+        try:
+            r = self.session.backannotate_header(apply=True)
+        except LayoutError as e:
+            dialogs.show_error(title, str(e), parent=parent)
+            return None
+        self.status.set(f"Back-annotated {len(r.get('changes') or [])} pin(s) of {r['ref']} "
+                        f"into {os.path.basename(r['schematic'])} (backup: "
+                        f"{os.path.basename(r.get('backup') or '')})")
+        if dialogs.ask_yes_no(title, f"Written; the old schematic is kept as "
+                              f"{os.path.basename(r.get('backup') or '')}.\n\n"
+                              "Open the project in KiCad?", parent=parent):
+            pro = os.path.splitext(r["schematic"])[0] + ".kicad_pro"
+            try:
+                target = pro if os.path.exists(pro) else r["schematic"]
+                if sys.platform.startswith("win"):
+                    os.startfile(target)
+                else:
+                    subprocess.Popen(["xdg-open" if sys.platform.startswith("linux")
+                                      else "open", target])
+            except Exception as e:
+                dialogs.show_error(title, f"couldn't open KiCad: {e}", parent=parent)
+        return r
+
     def shorten_tracks_cmd(self):
         """Tools > Shorten Tracks: straighten detours and pull corners tight
         in the routing there is (Ctrl+Z undoes). With a full dielectric

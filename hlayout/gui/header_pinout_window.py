@@ -57,6 +57,9 @@ class HeaderPinoutWindow(tk.Toplevel):
         ttk.Button(b, text="Apply", command=self._apply).pack(side="left")
         ttk.Button(b, text="Auto-optimize", command=self._optimize).pack(side="left", padx=4)
         ttk.Button(b, text="Reload", command=self.reload).pack(side="left")
+        ttk.Button(b, text="Back-annotate to KiCad...",
+                   command=lambda: self.app.backannotate_header_cmd(parent=self)).pack(
+            side="left", padx=4)
         ttk.Button(b, text="Close", command=self.destroy).pack(side="right")
         self.status = ttk.Label(f, text="", foreground="#555", wraplength=400)
         self.status.pack(anchor="w", pady=(6, 0))

@@ -246,6 +246,8 @@ class MenuBarsMixin:
         toolsm.add_command(label="Header Pinout...",
                           command=lambda: __import__("hlayout.gui.header_pinout_window",
                           fromlist=["x"]).open_header_pinout_window(self))
+        toolsm.add_command(label="Back-annotate Header to KiCad...",
+                           command=self.backannotate_header_cmd)
         toolsm.add_command(label="Assign I/O Pads...", command=self.assign_io_pads)
         toolsm.add_command(label="Bond Header Pins...", command=self.bond_header)
         toolsm.add_separator()
