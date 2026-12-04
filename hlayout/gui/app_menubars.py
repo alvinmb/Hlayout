@@ -181,6 +181,10 @@ class MenuBarsMixin:
         # finish it by hand.
         createm.add_radiobutton(label="Wire Bond", value="wire_bond", variable=self.mode_var,
                                  command=self._on_mode_change)
+        createm.add_radiobutton(label="2nd Conductor Crossover", value="xover2",
+                                variable=self.mode_var, command=self._on_mode_change)
+        createm.add_radiobutton(label="Wire Bond Jumper", value="xbond",
+                                variable=self.mode_var, command=self._on_mode_change)
         createm.add_separator()
         createm.add_command(label="Create Cell from Selection...", command=self._create_cell_from_selection)
         createm.add_command(label="Find && Place Cell...", command=self.find_and_place_cell)
@@ -219,6 +223,8 @@ class MenuBarsMixin:
         editm.add_command(label="Move Wire Bond", command=self._move_wire_bond_tool)
         editm.add_command(label="Delete Wire Bond", command=self._delete_wire_bond_tool)
         editm.add_command(label="Delete Via", command=self._delete_via_tool)
+        editm.add_command(label="Delete Crossover / Jumper",
+                          command=lambda: self._pick_mode("del_xover"))
         editm.add_command(label="Move Bond Finger", command=self._move_finger_tool)
         editm.add_command(label="Resize Resistor", command=self._resize_resistor_tool)
         editm.add_command(label="Rip Up and Reroute", command=lambda: self.canvas.set_mode("ripup"))

@@ -990,6 +990,26 @@ class App(
                 self.status.set(
                     f"wire bond {e1} - {e2} removed -- click another, or Esc to stop"
                 )
+            elif mode in ("xover2", "xbond"):
+                tol = 6.0 / max(self.canvas.scale, 1e-9)
+                r = self.session.add_crossover(points[0], points[1],
+                                               kind="cond2" if mode == "xover2" else "bond",
+                                               cell_name=self.canvas.cell_name, tol=tol)
+                self.canvas.recalc_sli()
+                what = "2nd-conductor crossover" if mode == "xover2" else "wire-bond jumper"
+                self.status.set(
+                    f"{what} {r['length'] / 1000:.2f} mm on "
+                    f"{('net ' + r['net']) if r.get('net') else 'the track'} "
+                    f"(Ctrl+Z takes it out) -- click the next, or Esc to stop")
+            elif mode == "del_xover":
+                tol = 8.0 / max(self.canvas.scale, 1e-9)
+                r = self.session.delete_crossover(points[0], cell_name=self.canvas.cell_name,
+                                                  tol=tol)
+                self.canvas.recalc_sli()
+                self.status.set(
+                    f"{'crossover' if r['kind'] == 'cond2' else 'wire-bond jumper'} removed "
+                    f"({r['removed']} shapes) -- the connection is an SLI again; click "
+                    "another, or Esc to stop")
             elif mode == "ripup":
                 tol = 6.0 / max(self.canvas.scale, 1e-9)
                 r = self.session.rip_up_between(points[0], points[1],
@@ -1075,6 +1095,9 @@ class App(
                      "move_bond": "Move Wire Bond",
                      "del_via": "Delete Via",
                      "ripup": "Rip Up and Reroute",
+                     "xover2": "2nd Conductor Crossover",
+                     "xbond": "Wire Bond Jumper",
+                     "del_xover": "Delete Crossover / Jumper",
                      "move_finger": "Move Bond Finger",
                      "resize_res": "Resize Resistor"}.get(mode, "Could not add shape")
             dialogs.show_error(title, str(e), parent=self)

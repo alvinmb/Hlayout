@@ -1215,6 +1215,25 @@ class RoutingMixin:
         self._notify()
         return res
 
+    def add_crossover(self, a, b, kind: str = "cond2", cell_name: Optional[str] = None,
+                      tol: float = 0.0) -> dict:
+        """Take a track over another by hand: cut the track between ``a``
+        and ``b`` (two points on one net, either side of what it crosses)
+        and join the cut ends over the top -- ``kind`` "cond2" (a 2nd-
+        conductor bridge: contacts, local dielectric strip, or vias with a
+        full sheet) or "bond" (a wire-bond jumper between two lands). Keeps
+        the clearance and joins no nets, else changes nothing. One undo
+        step. See hlayout.scripting.crossover."""
+        from .crossover import add_crossover as _add
+        return _add(self, a, b, kind=kind, cell_name=cell_name, tol=tol)
+
+    def delete_crossover(self, at, cell_name: Optional[str] = None, tol: float = 100.0) -> dict:
+        """Take out the 2nd-conductor crossover or wire-bond jumper nearest
+        ``at`` (bridge, contacts and strip; or bond, balls and lands). The
+        connection is an SLI again. One undo step."""
+        from .crossover import delete_crossover as _del
+        return _del(self, at, cell_name=cell_name, tol=tol)
+
     def rip_up_between(self, a, b, cell_name: Optional[str] = None, tol: float = 0.0) -> dict:
         """Rip up the routing between two points on one net: the shortest
         run of track from ``a`` to ``b`` (DBU points on tracks of either

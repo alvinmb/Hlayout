@@ -2234,3 +2234,40 @@ def test_zoom_window_and_pan_suspend_interactive_route_not_end_it(monkeypatch):
         assert tool.picked is None and app._ir_panel is None
     finally:
         app.destroy()
+
+
+def test_crossover_tools_are_on_the_menus_and_draw_and_delete():
+    # Create > 2nd Conductor Crossover / Wire Bond Jumper, Edit > Delete
+    # Crossover / Jumper: two clicks on a track take it over another one
+    from hlayout.io.techfile import (load_bond_rules, load_dielectric_rules,
+                                     load_route_rules, save_bond_rules,
+                                     save_dielectric_rules, save_route_rules)
+    app = _make_app()
+    try:
+        assert {"2nd Conductor Crossover", "Wire Bond Jumper"} <= set(_submenu_labels(app, "Create"))
+        assert "Delete Crossover / Jumper" in _submenu_labels(app, "Edit")
+        s = app.session
+        rr = load_route_rules(s.library); rr.update(layer_a=3, layer_b=5, boundary_layer=57)
+        save_route_rules(s.library, rr)
+        br = load_bond_rules(s.library)
+        br.update(layer=59, min_length=500, max_length=4000, die_pad_layers=[58])
+        save_bond_rules(s.library, br)
+        dr = load_dielectric_rules(s.library); dr["layer"] = 4
+        save_dielectric_rules(s.library, dr)
+        s.rect(57, 0, 0, 12000, 10000)
+        for pin, (x, y) in {"1": (600, 5000), "2": (11400, 5000),
+                            "3": (6000, 600), "4": (6000, 9400)}.items():
+            s.rect(3, x - 300, y - 300, x + 300, y + 300, pin=pin)
+        s.set_net_names({"IO.1": "A", "IO.2": "A", "IO.3": "B", "IO.4": "B"})
+        s.path(3, [(600, 5000), (11400, 5000)], 300)
+        s.path(3, [(6000, 600), (6000, 9400)], 300)
+        app._pick_mode("xover2")
+        app._on_canvas_commit("xover2", 3, [(4000, 5000), (8000, 5000)], {})
+        assert s.find_shorts(cell_name=app.canvas.cell_name) == []
+        assert any(sh.layer == 5 for sh in s.cell.shapes)
+        app._pick_mode("del_xover")
+        app._on_canvas_commit("del_xover", 3, [(6000, 5000)], {})
+        assert not any(sh.layer == 5 for sh in s.cell.shapes)
+        assert "SLI" in app.status.get()
+    finally:
+        app.destroy()

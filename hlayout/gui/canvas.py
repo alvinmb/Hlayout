@@ -632,6 +632,12 @@ class LayoutCanvas(tk.Canvas):
             "del_bond": self._del_bond_hint(),
             "del_via": self._del_via_hint(),
             "ripup": self._ripup_hint(),
+            "xover2": self._xover_hint("xover2"),
+            "xbond": self._xover_hint("xbond"),
+            "del_xover": ("Delete Crossover / Jumper: click a 2nd-conductor bridge or a "
+                          "jumper's bond wire -- it goes with its contacts / lands (and "
+                          "dielectric strip); the connection is an SLI again. Stays armed; "
+                          "Esc stops"),
             "hilite": ("Highlight Net: click a pad or trace -- every pad and track "
                        "on its net is highlighted (layers connect only through via "
                        "windows). Click another to switch; Esc stops"),
@@ -657,6 +663,17 @@ class LayoutCanvas(tk.Canvas):
                 "bond wire is drawn on the bond layer (Setup > Wire Bond "
                 "Rules...). Bonds can't cross and must be within min/max "
                 "length; Esc cancels the current one")
+
+    def _xover_hint(self, mode):
+        what = ("2nd Conductor Crossover" if mode == "xover2" else "Wire Bond Jumper")
+        over = ("a COND2 bridge over a dielectric strip (vias with a full sheet)"
+                if mode == "xover2" else "a wire bond between two lands")
+        if self._pending_points:
+            return (f"{what}: now click the same net's track on the other side of what it "
+                    f"has to cross -- the track between is replaced by {over} "
+                    "(Esc cancels)")
+        return (f"{what}: click a track on one side of the track it has to cross, then "
+                "the same net on the other side. Stays armed; Esc stops")
 
     def _del_bond_hint(self):
         return ("Delete Wire Bond: click on (or near) a bond wire to remove it "
@@ -828,7 +845,8 @@ class LayoutCanvas(tk.Canvas):
             self.on_mode_status(self._mode_hint())
             self.on_draw_mode_changed("select")
         if self.draw_mode in ("del_bond", "del_via", "hilite", "move_bond",
-                              "move_finger", "resize_res"):
+                              "move_finger", "resize_res", "del_xover") or (
+                self.draw_mode in ("xover2", "xbond") and not self._pending_points):
             # Esc stops the guided Delete/Move Wire Bond tools and returns
             # to Select, same as auto_route above.
             self.draw_mode = "select"
@@ -1593,6 +1611,21 @@ class LayoutCanvas(tk.Canvas):
         elif self.draw_mode == "hilite":
             if self.on_commit:
                 self.on_commit("hilite", self.current_layer, [pt], {})
+        elif self.draw_mode in ("xover2", "xbond"):
+            self._pending_points.append(pt)
+            if len(self._pending_points) >= 2:
+                pts, self._pending_points = self._pending_points[:2], []
+                self.delete("preview")
+                if self.on_commit:
+                    self.on_commit(self.draw_mode, self.current_layer, pts, {})
+                self.on_mode_status(self._xover_hint(self.draw_mode))
+            else:
+                self._update_preview(*pt)
+                self.on_mode_status(self._xover_hint(self.draw_mode))
+        elif self.draw_mode == "del_xover":
+            self.delete("preview")
+            if self.on_commit:
+                self.on_commit("del_xover", self.current_layer, [pt], {})
         elif self.draw_mode == "ripup":
             self._pending_points.append(pt)
             if len(self._pending_points) >= 2:
@@ -3191,6 +3224,16 @@ class LayoutCanvas(tk.Canvas):
         elif self.draw_mode == "wire_bond" and len(self._pending_points) == 1:
             x0, y0 = self._pending_points[0]
             self._draw_wire_bond_overlay(x0, y0, mouse_x, mouse_y, tag="preview")
+        elif self.draw_mode in ("xover2", "xbond") and len(self._pending_points) == 1:
+            x0, y0 = self._pending_points[0]
+            if self.draw_mode == "xbond":
+                self._draw_wire_bond_overlay(x0, y0, mouse_x, mouse_y, tag="preview")
+            else:
+                a, b = self.to_px(x0, y0), self.to_px(mouse_x, mouse_y)
+                self.create_line(*a, *b, fill="#ff9f40", width=4, dash=(6, 3), tags="preview")
+                for q in (a, b):
+                    self.create_rectangle(q[0] - 5, q[1] - 5, q[0] + 5, q[1] + 5,
+                                          outline="#ff9f40", width=2, tags="preview")
         elif self.draw_mode == "move_bond" and len(self._pending_points) == 1:
             self._draw_move_bond_overlay(self._pending_points[0], mouse_x, mouse_y,
                                           tag="preview")
