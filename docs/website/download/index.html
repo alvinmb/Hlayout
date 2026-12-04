@@ -448,11 +448,10 @@ python hlayout_app.py hlayout/examples/notch_filter.gds</pre>
 (function(){
   // Download links follow the newest published GitHub release: on load the
   // page asks the GitHub API for releases/latest and uses its tag and
-  // installer files. FALLBACK_VERSION is used until that answers, or if it
-  // can't (offline, rate-limited, repository private) -- keep it at a
-  // release that really exists. File names follow
+  // installer files. Until that answers, or if it can't (offline,
+  // rate-limited, repository private), the buttons open the newest release's
+  // page on GitHub. File names follow
   // .github/workflows/build-installers.yml.
-  var FALLBACK_VERSION = "0.9.0";
   var REPO = "https://github.com/alvinmb/Hlayout";
   var API = "https://api.github.com/repos/alvinmb/Hlayout/releases/latest";
   var names = {windows:"Windows", linux:"Linux", mac:"macOS"};
@@ -467,6 +466,20 @@ python hlayout_app.py hlayout/examples/notch_filter.gds</pre>
   }
 
   function apply(version, urls){
+    if (!version) {
+      // GitHub's API didn't answer (offline, rate-limited: 60 an hour per
+      // address): send every button to the newest release's own page rather
+      // than to a fixed, ageing version
+      document.querySelectorAll("[data-ver]").forEach(function(el){ el.textContent = "(newest)"; });
+      document.querySelectorAll(".plat").forEach(function(card){
+        card.querySelector("[data-file]").textContent = "newest release on GitHub";
+        card.querySelector("[data-link]").href = REPO + "/releases/latest";
+        var f = card.querySelector("[data-fname]"); if (f) f.textContent = "the newest release";
+      });
+      var pr0 = document.querySelector("[data-portable-row]");
+      if (pr0) pr0.hidden = true;
+      return;
+    }
     var files = fileNames(version);
     var base = REPO + "/releases/download/v" + version + "/";
     document.querySelectorAll("[data-ver]").forEach(function(el){ el.textContent = "v" + version; });
@@ -499,7 +512,7 @@ python hlayout_app.py hlayout/examples/notch_filter.gds</pre>
     }
   }
 
-  apply(FALLBACK_VERSION);
+  apply(null);
   if (window.fetch){
     fetch(API, {headers: {"Accept": "application/vnd.github+json"}})
       .then(function(r){ return r.ok ? r.json() : null; })

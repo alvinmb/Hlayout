@@ -103,6 +103,7 @@ jobs:
   macos:
     needs: version
     runs-on: macos-15
+    timeout-minutes: 20
     env:
       HLAYOUT_VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -127,7 +128,10 @@ jobs:
           path: dist-installers/*.dmg
 
   release:
-    if: github.ref_type == 'tag' || github.event.inputs.release_tag != ''
+    # publish what built: a cancelled or failed macOS job (it has been
+    # cancelled twice, v1.0.14 and v1.0.16) must not hold back the Windows
+    # and Linux installers -- the website links the newest release
+    if: always() && (github.ref_type == 'tag' || github.event.inputs.release_tag != '') && needs.windows.result == 'success' && needs.linux.result == 'success'
     needs: [version, windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
