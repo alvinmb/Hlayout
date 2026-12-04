@@ -330,3 +330,26 @@ def test_round_fingers_are_drawn_carried_refitted_and_replaced():
     s.fan_out_die_bonds(fit=False, finger_shape="rect")
     assert not [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
     assert len(_fingers(s)) == 7
+
+
+def test_track_channel_under_bonds_keeps_fingers_three_track_widths_off():
+    """Wire Bonds tab "track channel under bonds": every finger at least three
+    track widths (or a track and two clearances) from the die's attach pad,
+    so a track can pass between them under the bond. Off by default."""
+    from hlayout.scripting.fanout import finger_gap
+    R = {"signal_width": 300, "clearance": 300, "die_keepout": 300}
+    assert finger_gap(R) == 650 and finger_gap(R, True) == 900
+    assert finger_gap(dict(R, clearance=400), True) == 1100
+    s = _die_board(0)
+    assert load_bond_rules(s.library)["bond_channel"] is False
+    br = load_bond_rules(s.library)
+    br["bond_channel"] = True
+    save_bond_rules(s.library, br)
+    s.set_freerouting_rules(signal_width=300, clearance=300, die_keepout=300)
+    s.fan_out_die_bonds(fit=False)
+    pad = (-1300, -1800, 1300, 1800)                    # the die's attach pad
+    for f in _fingers(s):
+        x0, y0, x1, y1 = f.bbox()
+        dx = max(pad[0] - x1, x0 - pad[2], 0)
+        dy = max(pad[1] - y1, y0 - pad[3], 0)
+        assert max(dx, dy) >= 900 - 1

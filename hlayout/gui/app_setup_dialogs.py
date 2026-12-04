@@ -757,6 +757,10 @@ class SetupDialogsMixin:
         ttk.Label(wl, text=" x ").pack(side="left")
         ttk.Spinbox(wl, from_=0.05, to=5.0, increment=0.01, width=7,
                     textvariable=fl_var).pack(side="left")
+        chan_var = tk.BooleanVar(value=bool(rules.get("bond_channel", False)))
+        ttk.Checkbutton(form, text="Track channel under bonds (fingers at least 3 track "
+                                   "widths off the die)", variable=chan_var).grid(
+            row=9, column=0, columnspan=2, sticky="w", padx=4, pady=4)
 
         def apply():
             text = layer_var.get().strip()
@@ -786,6 +790,7 @@ class SetupDialogsMixin:
                 "die_pad_layers": die_layers,
                 "finger_shape": "round" if shape_var.get() == "Round" else "rect",
                 "finger_d": f_d, "finger_w": f_w, "finger_l": f_l,
+                "bond_channel": bool(chan_var.get()),
             })
             self.status.set(
                 "wire bond layer: "

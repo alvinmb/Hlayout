@@ -458,39 +458,12 @@ def export_design(session, cell_name: Optional[str] = None, layers: int = 1,
                 continue                      # the backside contact's own pad
             add_pad(f"{r.label}_COPPER{k_}", None, ab, layer=shp.layer)
         for pin, b in backside.items():           # a diode's cathode, a collector
-            # the attach pad round the die is what a track can reach: the
-            # widest strip of it outside the die (the router keeps tracks
-            # off the die itself)
-            strips = [(b[0], b[1], db[0], b[3]), (db[2], b[1], b[2], b[3]),
-                      (b[0], b[1], b[2], db[1]), (b[0], db[3], b[2], b[3])]
-            strips = [t for t in strips if t[2] - t[0] > 0 and t[3] - t[1] > 0]
-            # a strip narrower than a track (a 110 um rim round a 780 um die)
-            # can't take one: widen it outward, away from the die, to a
-            # track's width -- the track's own copper is the land there
-            wmin = float(max(width, R.get("power_width", width) or width))
-
-            def _widen(t):
-                x0, y0, x1, y1 = t
-                if x1 - x0 < wmin and (x1 <= db[0] or x0 >= db[2]):     # left / right rim
-                    if x1 <= db[0]:
-                        x0 = x1 - wmin
-                    else:
-                        x1 = x0 + wmin
-                if y1 - y0 < wmin and (y1 <= db[1] or y0 >= db[3]):     # bottom / top rim
-                    if y1 <= db[1]:
-                        y0 = y1 - wmin
-                    else:
-                        y1 = y0 + wmin
-                return (x0, y0, x1, y1)
-            strips = [_widen(t) for t in strips]
-            strips.sort(key=lambda t: -(t[2] - t[0]) * (t[3] - t[1]))
-            # every strip is the pad's copper (nothing else may touch it);
-            # they are one piece, so the router need not join them
-            ids = [add_pad(f"{r.label}_{pin}" + ("" if k == 0 else f"~{k}"),
-                           _net(names, f"{r.label}.{pin}") or f"~NC_{r.label}_{pin}", t, layer=la)
-                   for k, t in enumerate(strips or [b])]
-            if len(ids) > 1:
-                pre_connected.append(ids)
+            # the whole attach pad is the terminal: a track lands on it
+            # anywhere round the die (the die's box keeps other nets off,
+            # not the pad's own net). It is not widened or split -- a 0.3 mm
+            # track simply runs onto the pad's edge
+            add_pad(f"{r.label}_{pin}",
+                    _net(names, f"{r.label}.{pin}") or f"~NC_{r.label}_{pin}", b, layer=la)
         design["dies"].append(die)
         nofly.append((r.label, tuple(db)))
 

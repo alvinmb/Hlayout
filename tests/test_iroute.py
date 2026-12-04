@@ -137,7 +137,16 @@ def opamp(tmp_path):
         shutil.copy(OPAMP + ".hlaux", str(dst) + ".hlaux")
     s = Session.open_design(str(dst))
     s.unroute()
+    # the example board as it is: a short already in it (one of Q8's bonds
+    # lands on Q18's attach pad -- visible since nets are named through
+    # wire bonds) is not the router's; only new ones count
+    s._shorts_before = {frozenset(x["nets"]) for x in s.find_shorts()}
     return s
+
+
+def _new_shorts(s):
+    return [x for x in s.find_shorts()
+            if frozenset(x["nets"]) not in getattr(s, "_shorts_before", set())]
 
 
 def test_no_connect_nets_are_not_slis(opamp):
@@ -264,7 +273,7 @@ def test_shove_pushes_interactive_routes_aside(opamp):
         assert d["removed"] > 0 and d["pushed"]
         after = _state(opamp)
         assert after[1] == before[1]                   # no part moved
-        assert opamp.find_shorts() == []
+        assert _new_shorts(opamp) == []
         opamp.undo()
         assert _state(opamp) == before                 # one undo puts it all back
         return
@@ -337,7 +346,7 @@ def test_nudge_moves_parts_only_when_routes_cant_give_way(opamp):
             assert not set(p["moved"]) & locked
             d = opamp.iroute_commit(p)
             assert set(d["moved"]) == set(p["moved"])
-            assert opamp.find_shorts() == []
+            assert _new_shorts(opamp) == []
             opamp.undo()
             assert _state(opamp) == before
             return
@@ -499,7 +508,7 @@ def test_a_blocked_pick_can_go_part_way(opamp):
         before = _state(opamp)
         r = opamp.iroute(sli=(*a, *b), collide="walk", partial=True)
         assert r["part_way"] and r["drawn"]["locked"] > 0
-        assert opamp.find_shorts() == []
+        assert _new_shorts(opamp) == []
         opamp.undo()
         assert _state(opamp) == before
         return

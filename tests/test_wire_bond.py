@@ -58,6 +58,7 @@ def test_bond_rules_round_trip_through_a_full_techfile(tmp_path):
         "min_length": 150, "max_length": 3500,
         "die_pad_layers": [],
         "finger_shape": "round", "finger_d": 150, "finger_w": 250, "finger_l": 400,
+        "bond_channel": False,
     }
     # a partial save keeps the other saved keys; the finger shape round-trips
     save_bond_rules(lib, {"finger_shape": "rect", "finger_w": 200})

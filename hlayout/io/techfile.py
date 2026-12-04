@@ -736,6 +736,9 @@ DEFAULT_BOND_RULES = {
     # (no orientation -- it can swing round the die with its bond) or a
     # rectangle finger_w along the die edge by finger_l outward
     "finger_shape": "round",
+    # Fan Out keeps the fingers far enough off the die for one track to pass
+    # between them under the bond (3 track widths, or track + 2 clearances)
+    "bond_channel": False,
     "finger_d": 150,    # DBU -- round finger diameter
     "finger_w": 250,    # DBU -- rectangular finger
     "finger_l": 400,
@@ -784,6 +787,8 @@ def load_bond_rules(library: Library) -> dict:
                     rules[k] = int(data[k])
                 except (TypeError, ValueError):
                     pass
+        if "bond_channel" in data:
+            rules["bond_channel"] = bool(data["bond_channel"])
         if str(data.get("finger_shape", "")).lower() in FINGER_SHAPES:
             rules["finger_shape"] = str(data["finger_shape"]).lower()
         if "die_pad_layers" in data:
@@ -801,6 +806,7 @@ def save_bond_rules(library: Library, rules: dict) -> None:
     out = {k: int(rules.get(k, cur[k])) for k in _BOND_RULE_KEYS}
     shape = str(rules.get("finger_shape", cur["finger_shape"])).lower()
     out["finger_shape"] = shape if shape in FINGER_SHAPES else "round"
+    out["bond_channel"] = bool(rules.get("bond_channel", cur.get("bond_channel", False)))
     if "die_pad_layers" in rules:
         pads = rules["die_pad_layers"]
     elif "die_pad_layer" in rules:

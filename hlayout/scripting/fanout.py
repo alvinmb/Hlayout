@@ -14,9 +14,10 @@ the Wire Bonds tab's die pad layers -- each pad that carries a design net
   * a bond finger, ``finger_w`` wide along the die edge and ``finger_l``
     long pointing away from the die, on the finger conductor (the 1st, or
     the 2nd when the Freerouting rules put the fingers there), its inner
-    end at least ``gap`` clear of the die (its attach pad included) --
-    by default far enough out of the router's die keep-out (die_keepout
-    plus the clearance) for the tracks to reach it;
+    end at least ``gap`` clear of the die (its attach pad included) -- out
+    of the router's die keep-out (die_keepout plus the clearance), and with
+    the Wire Bonds tab's track channel on, room for one track between them
+    under the bond (finger_gap());
   * a wire bond from the die pad to the finger.
 
 Fingers are grouped by the die side their pad is nearest, kept in the
@@ -140,6 +141,31 @@ def predict_fingers(body, pads, use, fw, fl, sp, gp, lo, tan_a):
     return out
 
 
+def _channel(session) -> bool:
+    from ..io.techfile import load_bond_rules
+    try:
+        return bool(load_bond_rules(session.library).get("bond_channel"))
+    except Exception:
+        return False
+
+
+def finger_gap(R, channel: bool = False) -> float:
+    """How far a bond finger stays off its die (and the die's attach pad):
+    never inside the router's die keep-out ring plus the clearance, which no
+    track could reach; with ``channel`` (Wire Bonds tab: "track channel
+    under bonds") also room for one track between die and finger -- three
+    track widths, or the track and two clearances when the clearance is
+    wider. ``R``: the Autoroute rules tightened by the DRC. (Op_amp bench,
+    Auto Place re-run with each: 203 vs 205 of ~248 connections routed --
+    no clear gain, so it is an option, off by default.)"""
+    c = float(R.get("clearance", 100) or 100)
+    gp = max(DEFAULTS["gap"], float(R.get("die_keepout", 200) or 0) + c + 50.0)
+    if channel:
+        w = float(R.get("signal_width", 300) or 300)
+        gp = max(gp, 3.0 * w, w + 2.0 * c)
+    return gp
+
+
 def finger_size(br, shape=None, finger_w=None, finger_l=None, finger_d=None):
     """(shape, fw, fl) of the bond finger: a round finger is its diameter
     both ways. ``br`` the bond rules; the arguments override them."""
@@ -173,8 +199,7 @@ def fan_params(session, finger_w=None, finger_l=None, spacing=None, gap=None):
     if gap is None:
         try:
             R = session._rules_with_drc(session.freerouting_rules())
-            gp = max(DEFAULTS["gap"], float(R.get("die_keepout", 200) or 0)
-                     + float(R.get("clearance", 100) or 0) + 50.0)
+            gp = finger_gap(R, _channel(session))
         except Exception:
             gp = DEFAULTS["gap"]
     else:
@@ -218,8 +243,7 @@ def fan_out(session, cell_name: Optional[str] = None, refs=None, all_pads: bool 
         # finger inside that ring (plus the clearance) can't be reached
         try:
             R = session._rules_with_drc(session.freerouting_rules())
-            gp = max(DEFAULTS["gap"], float(R.get("die_keepout", 200) or 0)
-                     + float(R.get("clearance", 100) or 0) + 50.0)
+            gp = finger_gap(R, _channel(session))
         except Exception:
             gp = DEFAULTS["gap"]
     else:
