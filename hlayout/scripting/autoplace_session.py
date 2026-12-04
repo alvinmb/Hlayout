@@ -70,6 +70,10 @@ DEFAULTS = {
     "soft_gap_weight": 1.0,
     "effort": 1.0,
     "seed": 0,
+    #: Run places this many times (each from its own random stream) and
+    #: keeps the best: fewest SLI crossings, then shortest nets (with a full
+    #: dielectric sheet, where a crossing is just a via: the lowest cost)
+    "tries": 4,
     "resistor_layer": None,    # conductor for generated resistors (None: tech file)
     "footprint_map": {},       # KiCad "Lib:Name" -> cell
     #: False (the flow): printed resistors must be designed in the Resistor

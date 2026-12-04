@@ -35,7 +35,7 @@ class AutoPlaceWindow(tk.Toplevel):
         self.nl = None
         self.v = {k: tk.StringVar() for k in ("netlist", "overrides", "grid", "thermal", "effort",
                                                "seed", "clearance", "bond_reach", "res_layer",
-                                               "sli_crossing", "edge")}
+                                               "sli_crossing", "edge", "tries")}
         self._build()
         self.reload()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -189,17 +189,20 @@ class AutoPlaceWindow(tk.Toplevel):
         sf.pack(fill="x", pady=(8, 0))
         items = (("Grid (um)", "grid"), ("Clearance (um)", "clearance"), ("Bond reach (um)", "bond_reach"),
                  ("Thermal (0 = off)", "thermal"), ("Effort", "effort"), ("Seed", "seed"),
-                 ("SLI crossing (um)", "sli_crossing"), ("Edge (um)", "edge"))
+                 ("SLI crossing (um)", "sli_crossing"), ("Edge (um)", "edge"),
+                 ("Tries", "tries"))
         for k, (label, key) in enumerate(items):
             r, c = divmod(k, 4)
             ttk.Label(sf, text=label + ":").grid(row=r, column=c * 2, sticky="e", padx=4, pady=2)
             ttk.Entry(sf, textvariable=self.v[key], width=8).grid(row=r, column=c * 2 + 1, sticky="w")
-        ttk.Label(sf, text="Resistor conductor:").grid(row=2, column=0, sticky="e", padx=4, pady=2)
+        ttk.Label(sf, text="Run keeps the best of the tries", foreground="#666").grid(
+            row=2, column=2, columnspan=6, sticky="w", padx=4)
+        ttk.Label(sf, text="Resistor conductor:").grid(row=3, column=0, sticky="e", padx=4, pady=2)
         self.res_box = ttk.Combobox(sf, textvariable=self.v["res_layer"], width=40, state="readonly")
-        self.res_box.grid(row=2, column=1, columnspan=5, sticky="w")
+        self.res_box.grid(row=3, column=1, columnspan=5, sticky="w")
         ttk.Checkbutton(sf, text="Check Routability adds the predicted route (capacity mesh, ~1 s)",
                         variable=self.mesh_var, command=self._mesh_toggled).grid(
-            row=3, column=0, columnspan=6, sticky="w", padx=4, pady=(4, 0))
+            row=4, column=0, columnspan=6, sticky="w", padx=4, pady=(4, 0))
 
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=(8, 0))
@@ -226,7 +229,7 @@ class AutoPlaceWindow(tk.Toplevel):
         S = self.session.autoplace_settings()
         for key, sk in (("grid", "grid"), ("clearance", "clearance"), ("bond_reach", "bond_reach"),
                         ("thermal", "thermal"), ("effort", "effort"), ("seed", "seed"),
-                        ("sli_crossing", "sli_crossing"), ("edge", "edge")):
+                        ("sli_crossing", "sli_crossing"), ("edge", "edge"), ("tries", "tries")):
             self.v[key].set(f"{float(S.get(sk, 0) or 0):g}")
         self._fill_res_layers(S)
         self.mesh_var.set(bool(S.get("mesh_check", False)))
@@ -275,7 +278,8 @@ class AutoPlaceWindow(tk.Toplevel):
         for key, sk, typ in (("grid", "grid", float), ("clearance", "clearance", float),
                              ("bond_reach", "bond_reach", float), ("thermal", "thermal", float),
                              ("effort", "effort", float), ("seed", "seed", int),
-                             ("sli_crossing", "sli_crossing", float), ("edge", "edge", float)):
+                             ("sli_crossing", "sli_crossing", float), ("edge", "edge", float),
+                             ("tries", "tries", int)):
             try:
                 out[sk] = typ(float(self.v[key].get()))
             except ValueError:
@@ -673,12 +677,18 @@ class AutoPlaceWindow(tk.Toplevel):
             self._result = (None, None, e, 0)
             return
         job["placer"] = placer
+        from ..scripting.autoplace_tries import crossings_matter
+        by_x = crossings_matter(self.session)
 
         def work():
             from ..core.autoplace import Stopped
             try:
-                placer.run(effort=float(info["settings"]["effort"]), improve=(mode != "run"),
-                           on_progress=progress, cancel=lambda: self._cancel)
+                from ..scripting.autoplace_tries import crossings_matter
+                placer.run_tries(tries=(int(info["settings"].get("tries", 1) or 1)
+                                        if mode == "run" else 1),
+                                 effort=float(info["settings"]["effort"]),
+                                 improve=(mode != "run"), on_progress=progress,
+                                 cancel=lambda: self._cancel, by_crossings=by_x)
                 self._result = (placer, info, None, time.monotonic() - t0)
             except Stopped:
                 self._result = (None, None, LayoutError("stopped before anything was placed"),
@@ -722,7 +732,14 @@ class AutoPlaceWindow(tk.Toplevel):
         self._last = (placer, info, secs)
         rep = self._show_report(placer, info, secs)
         if alive:
-            self._say(rep["headline"], "err" if rep["errors"] else ("warn" if rep["warnings"] else "ok"),
+            head = rep["headline"]
+            tr = list(getattr(placer, "tries", []) or [])
+            if len(tr) > 1:
+                b = tr[getattr(placer, "best_try", 1) - 1]
+                head += (f" -- best of {len(tr)} tries: try {b['try']}, {b['crossings']} SLI "
+                         f"crossing(s) (the others: "
+                         + ", ".join(str(t["crossings"]) for t in tr if t is not b) + ")")
+            self._say(head, "err" if rep["errors"] else ("warn" if rep["warnings"] else "ok"),
                       100)
             try:
                 if rep["errors"] or rep["warnings"]:

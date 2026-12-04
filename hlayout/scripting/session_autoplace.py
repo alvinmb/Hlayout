@@ -105,8 +105,11 @@ class AutoPlaceMixin:
         started = all(p.placed for p in placer.parts)
         before = placer.wirelength() if started else None
         cost_before = placer.cost() if started else None
-        placer.run(effort=float(info["settings"]["effort"]), improve=improve,
-                   on_progress=on_progress, cancel=cancel)
+        from .autoplace_tries import crossings_matter
+        placer.run_tries(tries=int(info["settings"].get("tries", 1) or 1),
+                         effort=float(info["settings"]["effort"]), improve=improve,
+                         on_progress=on_progress, cancel=cancel,
+                         by_crossings=crossings_matter(self))
         bad, out = placer.overlaps()
         with self._batch():
             apply(self, placer, info)
@@ -125,6 +128,8 @@ class AutoPlaceMixin:
                 "overlaps": bad, "outside": out,
                 # overlapping footprints include their pads: a short circuit
                 "legal": not bad and not out,
+                # each try: {"try", "legal", "crossings", "length", "cost"}
+                "tries": list(placer.tries), "best_try": getattr(placer, "best_try", 1),
                 # the full report (Auto Place window, Report tab) as text
                 "report": report}
 

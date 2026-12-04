@@ -28,6 +28,21 @@ def _has_dies(session, cell_name=None):
         return False
 
 
+def crossings_matter(session) -> bool:
+    """Does every SLI crossing cost a crossover or a jumper? Yes on one
+    conductor and with local (printed) crossovers; not with two conductors
+    over a full dielectric sheet, where a crossing is just a via -- there
+    Auto Place's crossings did not rank its seeds (8-bit ALU bench)."""
+    try:
+        from .hybridroute import layers_for, load_settings
+        from ..io.techfile import dielectric_layer_number
+        two = layers_for(session) >= 2
+        full = bool(load_settings(session.library).get("full_dielectric"))
+        return not (two and full and dielectric_layer_number(session.library) >= 0)
+    except Exception:
+        return True
+
+
 def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=None,
                      on_line=None, cancel=None, rank: str = "check", **settings) -> dict:
     from .autoplace_session import apply, build_job
@@ -38,10 +53,11 @@ def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=Non
     settings.pop("seed", None)
     results = []
     best = None
+    by_x = crossings_matter(session)
     for sd in seeds:
         if cancel and cancel():
             break
-        S = dict(settings, seed=sd)
+        S = dict(settings, seed=sd, tries=1)
         placer, info = build_job(session, netlist, cell_name=cell_name, settings=S)
         placer.run(effort=float(info["settings"]["effort"]), cancel=cancel)
         bad, out = placer.overlaps()
@@ -66,12 +82,19 @@ def auto_place_tries(session, netlist, tries: int = 3, seeds=None, cell_name=Non
         session._notify()
         legal = not bad and not out
         pred = rep.get("predicted") if rep else None
-        key = ((0 if legal else 1),
-               -(pred if pred is not None else -1),
-               rep["walled"] if rep else 999, rep["no_xo"] if rep else 999,
-               round(rep["util"], 2) if rep else 9.0, placer.wirelength())
+        if rank == "check" and by_x and rep:
+            # what ranked the seeds by connections routed (2026-12-04 bench):
+            # SLI crossings and track demand; walled-in counts much less
+            key = ((0 if legal else 1), rep["crossings"], round(rep["util"], 2),
+                   rep["no_xo"], rep["walled"], placer.wirelength())
+        else:
+            key = ((0 if legal else 1),
+                   -(pred if pred is not None else -1),
+                   rep["walled"] if rep else 999, rep["no_xo"] if rep else 999,
+                   round(rep["util"], 2) if rep else 9.0, placer.wirelength())
         line = (f"seed {sd}: {'legal' if legal else 'NOT LEGAL'}, "
                 + (f"{pred}/{rep['connections']} predicted to route, " if rep and pred is not None else "")
+                + (f"{rep['crossings']} SLI crossing(s), " if rep else "")
                 + (f"{rep['connections'] - rep['walled']}/{rep['connections']} reachable, "
                    f"{rep['no_xo']} crossing(s) with no crossover room, "
                    f"demand {100 * rep['util']:.0f}%, " if rep else "")

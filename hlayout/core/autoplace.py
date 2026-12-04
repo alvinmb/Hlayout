@@ -193,7 +193,10 @@ class Placer:
         self.grid = float(grid) or 50.0
         self.thermal = float(thermal or 0.0)
         self.obstacles = [tuple(o) for o in obstacles]
+        self.seed = int(seed)
         self.rng = random.Random(seed)
+        #: run_tries(): one {"try", "legal", "crossings", "length", "cost"} per try
+        self.tries = []
         self.part_nets = [[] for _ in parts]
         for k, n in enumerate(self.nets):
             for i, _p in n.members:
@@ -784,6 +787,75 @@ class Placer:
             if not better:
                 break
         return kept
+
+    def score(self, by_crossings: bool = True):
+        """How good a finished placement is, smaller better: legal first;
+        then, where every SLI crossing becomes a crossover or a jumper
+        (``by_crossings``), the fewest crossings and then the shortest
+        nets; else the placer's own cost. On the op_amp the crossings rank
+        Auto Place's seeds by how many connections route at 0.92 (Spearman,
+        12 seeds) -- see the 2026-12-04 bench in _bench/schem."""
+        bad, out = self.overlaps()
+        illegal = 1 if (bad or out) else 0
+        if by_crossings:
+            return (illegal, self.crossings(), round(self.wirelength()))
+        return (illegal, round(self.cost()))
+
+    def run_tries(self, tries: int = 1, effort=1.0, improve=False, on_progress=None,
+                  cancel=None, by_crossings: bool = True):
+        """run() ``tries`` times from the same start, each try on its own
+        random stream (the first is exactly run()), and keep the best by
+        score(). Auto Place's result differs a lot from seed to seed (on the
+        op_amp 24 to 45 of ~58 connections route); the best of 4 by
+        crossings routes ~67 % against ~57 % for one try. A Stop keeps the
+        best finished try (or raises Stopped if none finished)."""
+        import copy
+        tries = max(1, int(tries))
+        if tries == 1 or improve:
+            self.run(effort=effort, improve=improve, on_progress=on_progress, cancel=cancel)
+            sc = self.score(by_crossings)
+            self.tries = [{"try": 1, "legal": not sc[0], "crossings": self.crossings(),
+                           "length": round(self.wirelength()), "cost": round(self.cost())}]
+            return
+        self._stop = None
+        base = copy.deepcopy(self)
+        best = None
+        self.tries = []
+        for k in range(tries):
+            p = copy.deepcopy(base)
+            if k:
+                p.rng = random.Random(self.seed * 7919 + k)
+            sub = None
+            if on_progress:
+                sub = (lambda f, k=k: on_progress((k + max(0.0, min(1.0, f))) / tries))
+
+            # the live phase / progress the window reads come from this object
+            def mirror(p=p, k=k):
+                self.phase = f"Try {k + 1} of {tries}: {p.phase}"
+            try:
+                p.run(effort=effort, improve=False, on_progress=(
+                    (lambda f, sub=sub, mirror=mirror: (mirror(), sub(f))) if sub else None),
+                    cancel=cancel)
+            except Stopped:
+                if best is None:
+                    raise
+                break
+            sc = p.score(by_crossings)
+            self.tries.append({"try": k + 1, "legal": not sc[0], "crossings": p.crossings(),
+                               "length": round(p.wirelength()), "cost": round(p.cost())})
+            if best is None or sc < best[0]:
+                best = (sc, k, p)
+            if cancel and cancel():
+                break
+        _sc, k, p = best
+        for mine, theirs in zip(self.parts, p.parts):
+            mine.x, mine.y, mine.rot, mine.placed = theirs.x, theirs.y, theirs.rot, theirs.placed
+        self.legal_only = p.legal_only
+        self.best_try = k + 1
+        self._refresh()
+        self.phase = "Done"
+        if on_progress:
+            on_progress(1.0)
 
     def run(self, effort=1.0, improve=False, on_progress=None, cancel=None):
         """Place. ``cancel`` -- a callable -- is polled all through, so Stop
