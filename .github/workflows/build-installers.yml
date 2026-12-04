@@ -135,6 +135,10 @@ jobs:
     needs: [version, windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: docs/HLayout_User_Manual.pdf
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -148,4 +152,5 @@ jobs:
             artifacts/hlayout-windows-installer/*.zip
             artifacts/hlayout-linux-deb/*.deb
             artifacts/hlayout-macos-dmg/*.dmg
+            docs/HLayout_User_Manual.pdf
           generate_release_notes: true
