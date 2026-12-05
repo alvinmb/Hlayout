@@ -247,6 +247,7 @@ def delete_crossover(session, at, cell_name: Optional[str] = None, tol: float = 
     lands. One undo step. Returns {"kind", "a", "b", "removed"}."""
     from ..io.techfile import dielectric_layer_number, load_bond_rules
     from .fanout import die_pads, _xf
+    from .hybridroute import is_strip
     name = cell_name or session.current_cell_name
     if name is None:
         raise LayoutError("no current cell")
@@ -306,9 +307,7 @@ def delete_crossover(session, at, cell_name: Optional[str] = None, tol: float = 
                 for o in cell.shapes:
                     if o.layer == diel and getattr(o, "datatype", 0) == fill:
                         g = shape_to_shapely(o)
-                        bnd = g.bounds if g is not None else None
-                        if bnd and min(bnd[2] - bnd[0], bnd[3] - bnd[1]) < 3000 \
-                                and g.intersects(bg) and not any(
+                        if is_strip(g) and g.intersects(bg) and not any(
                                     shape_to_shapely(t).intersects(g) for t in others
                                     if shape_to_shapely(t) is not None):
                             doomed.add(id(o))

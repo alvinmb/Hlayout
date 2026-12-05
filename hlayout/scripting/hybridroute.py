@@ -1241,12 +1241,21 @@ def _drop_crossover_leftovers(session, cell, la, lb, diel) -> tuple:
             if sh.layer != diel or getattr(sh, "datatype", 0) != fill:
                 continue
             g = shape_to_shapely(sh)
-            b = g.bounds if g is not None else None
-            if b and min(b[2] - b[0], b[3] - b[1]) < 3000 and (c2 is None or not g.intersects(c2)):
+            if is_strip(g) and (c2 is None or not g.intersects(c2)):
                 strips.add(id(sh))
     if lone or strips:
         cell.shapes[:] = [sh for sh in cell.shapes if id(sh) not in lone and id(sh) not in strips]
     return len(strips), len(lone)
+
+
+def is_strip(g, max_width: float = 1500.0) -> bool:
+    """A local crossover dielectric strip: narrow everywhere, whatever its
+    outline -- straight, L or U shaped where the bridge bends. The mean width
+    2*area/perimeter is the strip width for a thin shape; a dielectric block
+    drawn over an area is far wider."""
+    if g is None or g.is_empty or g.length <= 0:
+        return False
+    return 2.0 * g.area / g.length < max_width
 
 
 def unrouted_text(u) -> str:

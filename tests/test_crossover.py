@@ -75,6 +75,27 @@ def test_a_2nd_conductor_crossover_takes_a_over_b():
     assert len([sh for sh in s.cell.shapes if sh.layer == 5]) >= 1
 
 
+def test_deleting_a_bent_crossover_takes_its_whole_dielectric_strip():
+    """A strip shaped like a U where the bridge bends is wider than 3 mm
+    overall, but still a strip: it goes with its bridge. A dielectric block
+    drawn over an area stays."""
+    from hlayout.core.shapes import Polygon
+    s = _board()
+    s.add_crossover((4000, 5000), (8000, 5000), kind="cond2")
+    c = s.cell
+    strip = [sh for sh in c.shapes if sh.layer == DIEL][0]
+    fill = s.DIELECTRIC_FILL_DATATYPE
+    c.shapes.remove(strip)
+    c.shapes.append(Polygon(DIEL, [(5500, 3000), (5500, 6500), (9000, 6500), (9000, 3000),
+                                   (8100, 3000), (8100, 5600), (6400, 5600), (6400, 3000)],
+                            datatype=fill))
+    c.shapes.append(Polygon(DIEL, [(0, 3000), (4100, 3000), (4100, 7000), (0, 7000)],
+                            datatype=fill))           # under the bridge's end, 4 mm wide
+    s.delete_crossover((6000, 5000))
+    left = [sh for sh in c.shapes if sh.layer == DIEL]
+    assert len(left) == 1 and left[0].bbox()[0] == 0     # only the 4 x 4 mm block
+
+
 def test_a_wire_bond_jumper_takes_a_over_b_and_deletes():
     s = _board(dielectric=False)
     r = s.add_crossover((4500, 5000), (7500, 5000), kind="bond")
