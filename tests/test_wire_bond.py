@@ -410,3 +410,45 @@ def test_move_wire_bond_preview_is_drawn_after_the_grab_and_cleared_on_exit():
         assert not c.find_withtag("preview")      # cleared when the tool exits
     finally:
         app.destroy()
+
+
+def _with_fingers():
+    """_design() with routing layers set and a round bond finger (no pin)
+    under each end of a bond."""
+    from hlayout.io.techfile import load_route_rules, save_route_rules
+    s = _design()
+    rr = load_route_rules(s.library)
+    rr.update(layer_a=3, layer_b=5)
+    save_route_rules(s.library, rr)
+    s.cell.add_circle(3, (500, 1000), 75, segments=32)
+    s.cell.add_circle(3, (2500, 1000), 75, segments=32)
+    s.wire_bond([(500, 1000), (2500, 1000)])
+    s.clear_undo_history()
+    return s
+
+
+def _fingers(s):
+    from hlayout.core.shapes import Polygon
+    return sorted(tuple(round(v) for v in _bbox_centre(p)) for p in s.cell.shapes
+                  if isinstance(p, Polygon) and p.layer == 3)
+
+
+def test_moving_a_bond_end_takes_its_finger_along():
+    s = _with_fingers()
+    s.move_wire_bond((500, 1000), (500, 1600))
+    assert _fingers(s) == [(500, 1600), (2500, 1000)]   # no dot left behind
+
+
+def test_moving_a_bond_end_onto_copper_drops_the_unused_finger():
+    s = _with_fingers()
+    s.move_wire_bond((500, 1000), (50, 50))             # onto pad A
+    assert _fingers(s) == [(2500, 1000)]
+
+
+def test_deleting_a_bond_takes_its_unused_fingers_but_not_one_with_a_track():
+    s = _with_fingers()
+    s.path(3, [(2500, 1000), (2500, 3000)], 300)       # a track on the right finger
+    s.delete_wire_bond((1500, 1000))
+    assert _fingers(s) == [(2500, 1000)]
+    s.undo()
+    assert _fingers(s) == [(500, 1000), (2500, 1000)]
