@@ -1302,6 +1302,19 @@ def finish(session, cell_name, shorten=None, dejog=None, orthogonal=None,
 
 
 def tidy(session, cell_name, dejog=None, orthogonal=None, clearance=None) -> dict:
+    """_tidy (below), then the router's end-to-end track pieces joined into
+    one Path each (jointracks), so a run is one trace to edit."""
+    out = _tidy(session, cell_name, dejog, orthogonal, clearance)
+    try:
+        from .jointracks import join_tracks
+        j = join_tracks(session, cell_name, clearance=clearance)
+        out["joined"] = j["joined"]
+    except Exception as e:                          # never lose the route over it
+        out["joined"] = {"error": str(e)}
+    return out
+
+
+def _tidy(session, cell_name, dejog=None, orthogonal=None, clearance=None) -> dict:
     """The clean-up after a PathFinder / shape-router route: shorten the
     tracks -- each on its own conductor, no vias added or taken away (the
     via clean-up doesn't understand the local crossovers; a re-laid 2nd-

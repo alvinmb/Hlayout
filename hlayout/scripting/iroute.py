@@ -1372,6 +1372,13 @@ def _apply(session, p) -> set:
     lock0 = live_locked(session, name)
     H.apply_routed(session, p["routed"], p["mapping"], remove_existing=False)
     new = {_sig(sh) for sh in cell.shapes} - before
+    # its pieces end to end become one Path (one trace to edit later)
+    try:
+        from .jointracks import join_tracks
+        sm = join_tracks(session, name, only=new, update_meta=False)["sig_map"]
+        new = {_sig(sh) for sh in cell.shapes} - before if sm else new
+    except Exception:
+        pass
     # what it drew is the interactive route's, not the last Autoroute's
     try:
         added = json.loads(session.library.tech_params.get(H.ADDED_KEY) or "{}")

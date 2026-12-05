@@ -271,6 +271,7 @@ class MenuBarsMixin:
                            command=lambda: __import__("hlayout.gui.autoroute_window",
                                                       fromlist=["x"]).open_autoroute_window(self))
         toolsm.add_command(label="Shorten Tracks", command=self.shorten_tracks_cmd)
+        toolsm.add_command(label="Join Track Segments", command=self.join_tracks_cmd)
         toolsm.add_command(label="Unroute All", command=self.unroute_all)
         toolsm.add_command(label="Fix Vias...", command=self.fix_vias)
         toolsm.add_separator()

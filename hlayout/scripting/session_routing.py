@@ -885,6 +885,17 @@ class RoutingMixin:
         ring = self._io_ring_box(cell)
         return ring if ring is not None else self._substrate_box(cell)
 
+    def join_tracks(self, cell_name: Optional[str] = None) -> dict:
+        """Join track pieces that end at the same point (or within half a
+        track width) into one Path each, up to 200 points -- one undo
+        step. See hlayout.scripting.jointracks. Returns {"joined",
+        "before", "after"}."""
+        from .jointracks import join_tracks
+        with self._batch():
+            r = join_tracks(self, cell_name)
+        self._notify()
+        return {k: v for k, v in r.items() if k != "sig_map"}
+
     def shorten_tracks(self, cell_name: Optional[str] = None, progress=None, **rules) -> dict:
         """Straighten detours and pull corners tight: every routed track
         keeps its two ends and is re-laid on its own layer the shortest

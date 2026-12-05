@@ -335,6 +335,22 @@ class HybridCommandsMixin:
         else:
             self.status.set("Shorten Tracks: nothing could be made shorter")
 
+    def join_tracks_cmd(self):
+        """Tools > Join Track Segments: track pieces laid end to end become
+        one trace each (Ctrl+Z undoes). Autoroute and Interactive Route do
+        this themselves; this is for routing done before they did."""
+        try:
+            r = self.session.join_tracks(cell_name=self.canvas.cell_name)
+        except LayoutError as e:
+            dialogs.show_error("Join Track Segments", str(e), parent=self)
+            return
+        self.refresh_all()
+        if r["joined"]:
+            self.status.set(f"Join Track Segments: {r['joined']} joint(s) taken out, "
+                            f"{r['before']} tracks -> {r['after']} -- Ctrl+Z to undo")
+        else:
+            self.status.set("Join Track Segments: no track pieces to join")
+
     def fan_out_die_bonds(self):
         """Tools > Fan Out Die Bonds...: a bond finger and a wire bond for
         every die pad with a net, round each placed bare die (see
