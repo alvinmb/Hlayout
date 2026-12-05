@@ -541,3 +541,33 @@ def test_a_connection_between_two_track_ends_joins_the_ends():
     assert p["summary"]["length_um"] <= 4400, p["preview"]
     xs = [x for q in tracks for x, _y in q["points"]]
     assert min(xs) >= 3800 and max(xs) <= 8200          # between the two track ends only
+
+
+def test_rip_up_keeps_a_bond_finger_where_two_tracks_meet():
+    """A track runs pad - finger - pad (the finger a round land a wire bond
+    lands on): ripping up one side takes the track, never the finger --
+    it is not a via (no twin on the 2nd conductor) and a bond lands on it."""
+    from hlayout.core.shapes import Polygon
+    from hlayout.io.techfile import (load_bond_rules, load_route_rules,
+                                     save_bond_rules, save_route_rules)
+    s = Session.new("RF")
+    rr = load_route_rules(s.library)
+    rr.update(layer_a=3, layer_b=5, boundary_layer=57)
+    save_route_rules(s.library, rr)
+    br = load_bond_rules(s.library)
+    br.update(layer=59, width=25, pad=75, min_length=300, max_length=4000, die_pad_layers=[58])
+    save_bond_rules(s.library, br)
+    s.new_cell("TOP")
+    s.rect(57, 0, 0, 12000, 10000)
+    s.rect(3, 700, 4700, 1300, 5300, pin="1")
+    s.rect(3, 10700, 4700, 11300, 5300, pin="2")
+    s.set_net_names({"IO.1": "A", "IO.2": "A"})
+    s.path(3, [(1000, 5000), (6000, 5000)], 300, cap="round")
+    s.path(3, [(6000, 5000), (11000, 5000)], 300, cap="round")
+    s.cell.add_circle(3, (6000, 5000), 75, segments=32)          # the finger
+    s.path(59, [(6000, 5000), (6000, 7000)], 25)                  # its bond
+    before = [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
+    assert len(before) == 1
+    s.iroute_ripup((3000, 5000))
+    left = [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
+    assert len(left) == 1

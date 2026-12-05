@@ -585,7 +585,21 @@ def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
         return None
     lands = [sh.bbox() for sh in cell.shapes
              if sh.layer != blay and hasattr(sh, "bbox") and not isinstance(sh, Path)]
-    lands += [sh.bbox() for sh in cell.shapes if isinstance(sh, Path) and sh.layer != blay]
+    # a track counts where its copper is, not its whole bounding box (an
+    # L-shaped track's box covers empty board a lost finger left behind)
+    tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer != blay]
+
+    def on_track(p):
+        for t in tracks:
+            pts = [tuple(q) for q in t.points]
+            hw = t.width / 2.0 + tol
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                dx, dy = bx - ax, by - ay
+                L2 = dx * dx + dy * dy
+                u = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L2))
+                if math.hypot(p[0] - ax - u * dx, p[1] - ay - u * dy) <= hw:
+                    return True
+        return False
     out = []
     for sh in cell.shapes:
         if not (isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2):
@@ -598,7 +612,7 @@ def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
         length = math.hypot(b[0] - a[0], b[1] - a[1])
         why = []
         if not any(x0 - tol <= land[0] <= x1 + tol and y0 - tol <= land[1] <= y1 + tol
-                   for x0, y0, x1, y1 in lands):
+                   for x0, y0, x1, y1 in lands) and not on_track(land):
             why.append("lands on nothing (no bond finger)")
         if hi > 0 and length > hi + tol:
             why.append(f"{length / 1000:.2f} mm, over the {hi / 1000:.2f} mm maximum")

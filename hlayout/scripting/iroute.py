@@ -1316,17 +1316,35 @@ def ripup(session, at, cell_name: Optional[str] = None, tol: Optional[float] = N
     except Exception:
         net = None
     joints = {tuple(j) for j in ch["joints"]}
+    via_sites = {(int(round(x)), int(round(y))) for x, y in vias}
+    from ..core.shapes import Path
+    try:
+        blay = session._bond_layer()
+    except Exception:
+        blay = -1
+    bond_ends = [tuple(p) for sh in cell.shapes
+                 if isinstance(sh, Path) and sh.layer == blay for p in sh.points]
 
     def joint_part(sh):
         # a flat via / crossover contact at a joint of the connection: a
         # square pad on a conductor (or its window on the dielectric)
-        # centred on the joint, no pin
+        # centred on the joint, no pin. A pad on the 1st conductor alone is
+        # a via only with its twin on the 2nd (find_vias): a bond finger is
+        # square-ish too and sits where two tracks meet -- it stays, as does
+        # anything a wire bond lands on
         if getattr(sh, "pin", "") or sh.layer not in (la, lb, diel) or hasattr(sh, "width"):
             return False
         x0, y0, x1, y1 = sh.bbox()
         if abs((x1 - x0) - (y1 - y0)) > max(2, 0.02 * (x1 - x0)) or x1 - x0 > 5000:
             return False
-        return (int(round((x0 + x1) / 2)), int(round((y0 + y1) / 2))) in joints
+        c = (int(round((x0 + x1) / 2)), int(round((y0 + y1) / 2)))
+        if c not in joints:
+            return False
+        if any(x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1 for p in bond_ends):
+            return False
+        if sh.layer == la and c not in via_sites:
+            return False
+        return True
     if ch.get("cut"):
         # it stops partway along a track (a T-junction there): cut the
         # tracks exactly at the two stops, as Rip Up and Reroute does
