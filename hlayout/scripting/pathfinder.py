@@ -544,6 +544,56 @@ def route(design: dict, cell: float = 100.0, iterations: int = 60,
             res += [(l, k) for k in ks]
         return res
 
+    # Interactive Route (routing.only): the net's tracks already drawn are
+    # part of the copper groups they touch, so a connection may start and
+    # end anywhere on them -- not only on a pad, which had it re-draw the
+    # whole run alongside the existing track from the far pads
+    only_net = (rt_.get("only") or {}).get("net")
+
+    def fixed_cells(n, groups):
+        """[set of grid cells] per group: the net's fixed COND1 track
+        centre lines joined (directly or through each other) to that group."""
+        out = [set() for _ in groups]
+        if n != only_net:
+            return out
+        segs = []
+        for ft in rt_.get("fixedTraces") or []:
+            if (ft.get("net") or "") != n or ft.get("layer") != P.layers[0]:
+                continue
+            hw = float(ft.get("widthUm", P.width_of(n))) / 2.0
+            pts = [SR._pt(q) for q in ft.get("points") or []]
+            segs += [(a, b, hw) for a, b in zip(pts, pts[1:])]
+        if not segs:
+            return out
+        par = list(range(len(segs)))
+
+        def find(i):
+            while par[i] != i:
+                par[i] = par[par[i]]
+                i = par[i]
+            return i
+        for i in range(len(segs)):
+            for j in range(i + 1, len(segs)):
+                (a, b, h1), (c_, d_, h2) = segs[i], segs[j]
+                if SR._seg_seg_dist(a[0], a[1], b[0], b[1], c_[0], c_[1], d_[0], d_[1]) <= h1 + h2:
+                    par[find(i)] = find(j)
+        owner = {}
+        for gi, gr in enumerate(groups):
+            for t in gr:
+                for i, (a, b, h) in enumerate(segs):
+                    if SR._seg_rect_dist(a[0], a[1], b[0], b[1], t.rect) <= h:
+                        owner.setdefault(find(i), gi)
+        for i, (a, b, h) in enumerate(segs):
+            gi = owner.get(find(i))
+            if gi is None:
+                continue
+            L = max(math.hypot(b[0] - a[0], b[1] - a[1]), 1e-9)
+            steps = max(1, int(L / (float(cell) / 2.0)))
+            for s in range(steps + 1):
+                f = s / steps
+                out[gi].add((0, G.idx(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)))
+        return out
+
     def route_net(n, pf):
         k = net_id[n]
         # present-congestion cost: cells nearer another net's centre line than
@@ -571,16 +621,18 @@ def route(design: dict, cell: float = 100.0, iterations: int = 60,
         else:
             vc = [1.0] * G.n
         groups = [list(gr) for gr in P.groups[n]]
+        fx = fixed_cells(n, groups)
+        fx_of = {id(gr): fx[i] for i, gr in enumerate(groups)}
         tree_terms = groups.pop(0)
         tree = [(tl(t), k_) for t in tree_terms for k_ in G.idxs(*t.centre)]
-        cells = list(tree)
+        cells = list(tree) + sorted(fx_of[id(tree_terms)])
         conns, fail = [], []
         while groups:
             starts = [t.centre for t in tree_terms]
             groups.sort(key=lambda gr: min(math.hypot(s[0] - t.centre[0], s[1] - t.centre[1])
                                            for s in starts for t in gr))
             gr = groups.pop(0)
-            targets = {(tl(t), k_) for t in gr for k_ in G.idxs(*t.centre)}
+            targets = {(tl(t), k_) for t in gr for k_ in G.idxs(*t.centre)} | fx_of[id(gr)]
             srcs = [c_ for c_ in cells if c_[0] == 0 or full]
             path = astar(n, srcs, targets, c[0], c[1], vc)
             if path is None:

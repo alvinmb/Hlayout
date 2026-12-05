@@ -513,3 +513,31 @@ def test_a_blocked_pick_can_go_part_way(opamp):
         assert _state(opamp) == before
         return
     pytest.skip("no blocked pick with a part-way route here")
+
+
+def test_a_connection_between_two_track_ends_joins_the_ends():
+    """Both pads already have a track running toward the other: the route
+    bridges the gap between the track ends -- it does not re-draw the whole
+    run from pad to pad alongside the tracks already there."""
+    from hlayout.io.techfile import (load_dielectric_rules, load_route_rules,
+                                     save_dielectric_rules, save_route_rules)
+    s = Session.new("JOIN")
+    rr = load_route_rules(s.library)
+    rr.update(layer_a=3, layer_b=5, boundary_layer=57)
+    save_route_rules(s.library, rr)
+    dr = load_dielectric_rules(s.library)
+    dr["layer"] = 4
+    save_dielectric_rules(s.library, dr)
+    s.new_cell("TOP")
+    s.rect(57, 0, 0, 12000, 10000)
+    s.rect(3, 300, 1700, 900, 2300, pin="1")
+    s.rect(3, 11100, 1700, 11700, 2300, pin="2")
+    s.set_net_names({"IO.1": "A", "IO.2": "A"})
+    s.path(3, [(600, 2000), (600, 5000), (4000, 5000), (4000, 7000)], 300)
+    s.path(3, [(11400, 2000), (11400, 5000), (8000, 5000), (8000, 7000)], 300)
+    p = s.iroute_plan(sli=(4000, 5000, 8000, 5000), mode="xover")
+    assert p["ok"], p.get("reason")
+    tracks = [q for q in p["preview"] if q["kind"] == "track"]
+    assert p["summary"]["length_um"] <= 4400, p["preview"]
+    xs = [x for q in tracks for x, _y in q["points"]]
+    assert min(xs) >= 3800 and max(xs) <= 8200          # between the two track ends only
