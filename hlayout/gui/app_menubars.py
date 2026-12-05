@@ -218,7 +218,7 @@ class MenuBarsMixin:
         editm.add_command(label="Ref-Des to Pin 1", command=self._refdes_to_pin1)
         editm.add_command(label="Auto-Route Two Pins", command=self._auto_route_two_pins)
         editm.add_command(label="Interactive Route (pick an SLI)",
-                          command=lambda: self.canvas.set_mode("iroute"))
+                          command=self._start_iroute)
         editm.add_command(label="Rip Up One Connection", command=self._rip_up_one_tool)
         editm.add_command(label="Move Wire Bond", command=self._move_wire_bond_tool)
         editm.add_command(label="Delete Wire Bond", command=self._delete_wire_bond_tool)
@@ -650,6 +650,24 @@ class MenuBarsMixin:
         except Exception:
             v = None
         return True if v is None else bool(v)
+
+    def _start_iroute(self):
+        """Edit > Interactive Route: the tool with its panel. The panel comes
+        back even if it was closed last time (closing it unticks Panel and
+        that is remembered, which left only the small row at the bottom --
+        easily missed, so the menu seemed to do nothing)."""
+        try:
+            from ..io.app_settings import set_setting
+            set_setting(self.IROUTE_PANEL_KEY, True)
+        except Exception:
+            pass
+        var = getattr(self, "iroute_panel_var", None)
+        if var is not None:
+            var.set(True)
+        self.canvas.set_mode("iroute")
+        if self.canvas.iroute_tool is not None and getattr(self, "_iroute_on", None):
+            self._open_iroute_panel()
+        self.canvas.focus_set()
 
     def _iroute_panel_toggled(self):
         on = bool(self.iroute_panel_var.get())
