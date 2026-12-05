@@ -480,7 +480,7 @@ class ShapeProblem:
         groups = {net: list(g.values()) for net, g in nets.items()}
         only = (d.get("routing") or {}).get("only")
         if only:
-            groups = _only_groups(groups, only)
+            groups = _only_groups(groups, only, (d.get("routing") or {}).get("fixedTraces"))
         return groups
 
 
@@ -491,20 +491,69 @@ def _rect_dist(r, x, y) -> float:
     return math.hypot(dx, dy)
 
 
-def _only_groups(groups, only) -> Dict[str, List[List[Terminal]]]:
+def _group_tracks(gs, fixed, net):
+    """[[(a, b, half width)]] per group in ``gs``: the net's fixed tracks
+    joined (directly or through each other) to that group's pads."""
+    segs = []
+    for ft in fixed or []:
+        if (ft.get("net") or "") != net:
+            continue
+        hw = float(ft.get("widthUm") or 0) / 2.0
+        pts = [_pt(q) for q in ft.get("points") or []]
+        segs += [(a, b, hw) for a, b in zip(pts, pts[1:])]
+    out = [[] for _ in gs]
+    if not segs:
+        return out
+    par = list(range(len(segs)))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            (a, b, h1), (c, d, h2) = segs[i], segs[j]
+            if _seg_seg_dist(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]) <= h1 + h2:
+                par[find(i)] = find(j)
+    owner = {}
+    for gi, gr in enumerate(gs):
+        for t in gr:
+            for i, (a, b, h) in enumerate(segs):
+                if _seg_rect_dist(a[0], a[1], b[0], b[1], t.rect) <= h:
+                    owner.setdefault(find(i), gi)
+    for i, s in enumerate(segs):
+        gi = owner.get(find(i))
+        if gi is not None:
+            out[gi].append(s)
+    return out
+
+
+def _only_groups(groups, only, fixed=None) -> Dict[str, List[List[Terminal]]]:
     """Interactive route (one SLI): keep only the two copper groups of
     ``only["net"]`` nearest the SLI's ends ``only["a"]`` / ``only["b"]``
     (design coordinates). Every other net -- and the net's other groups --
     is left out of the routing; their pads and copper stay obstacles (or
-    own-net copper), as before. {} when the ends fall in one group."""
+    own-net copper), as before. {} when the ends fall in one group.
+    A group's ``fixed`` tracks (routing.fixedTraces) count as part of it:
+    an SLI end on a track belongs to the track's group, not to whichever
+    pad happens to be nearest (a bond finger 0.1 mm off the track's side
+    made both ends one group: "already joined")."""
     net = only.get("net")
     gs = groups.get(net) or []
     if len(gs) < 2:
         return {}
+    tracks = _group_tracks(gs, fixed, net)
+
+    def dist(i, x, y):
+        d = min(_rect_dist(t.rect, x, y) for t in gs[i])
+        for a, b, h in tracks[i]:
+            d = min(d, max(0.0, _pt_seg_dist(x, y, a[0], a[1], b[0], b[1]) - h))
+        return d
 
     def nearest(pt):
         x, y = float(pt[0]), float(pt[1])
-        return min(range(len(gs)), key=lambda i: min(_rect_dist(t.rect, x, y) for t in gs[i]))
+        return min(range(len(gs)), key=lambda i: dist(i, x, y))
     ia, ib = nearest(only["a"]), nearest(only["b"])
     if ia == ib:
         return {}

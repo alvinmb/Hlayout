@@ -571,3 +571,30 @@ def test_rip_up_keeps_a_bond_finger_where_two_tracks_meet():
     s.iroute_ripup((3000, 5000))
     left = [sh for sh in s.cell.shapes if isinstance(sh, Polygon) and sh.layer == 3]
     assert len(left) == 1
+
+
+def test_a_short_sli_from_a_track_to_a_pad_beside_it_routes():
+    """The SLI runs from the side of a track to a pad 0.1 mm off it. Its
+    track end belongs to the track's group (pad 1 far away), not to the
+    pad it is nearest: it used to be 'already joined' and never routed."""
+    from hlayout.io.techfile import (load_dielectric_rules, load_route_rules,
+                                     save_dielectric_rules, save_route_rules)
+    s = Session.new("NEAR")
+    rr = load_route_rules(s.library)
+    rr.update(layer_a=3, layer_b=5, boundary_layer=57)
+    save_route_rules(s.library, rr)
+    dr = load_dielectric_rules(s.library)
+    dr["layer"] = 4
+    save_dielectric_rules(s.library, dr)
+    s.new_cell("TOP")
+    s.rect(57, 0, 0, 12000, 10000)
+    s.rect(3, 300, 4700, 900, 5300, pin="1")
+    s.rect(3, 5700, 5255, 6300, 5855, pin="2")          # 105 um above the track
+    s.set_net_names({"IO.1": "A", "IO.2": "A"})
+    s.path(3, [(600, 5000), (8000, 5000)], 300)
+    sl = [x for x in s.iroute_slis() if x["net"] == "A"]
+    assert len(sl) == 1 and sl[0]["length"] < 200
+    x = sl[0]
+    p = s.iroute_plan(sli=(x["a"][0], x["a"][1], x["b"][0], x["b"][1]), mode="xover")
+    assert p["ok"], p.get("reason")
+    assert p["summary"]["length_um"] < 1500
