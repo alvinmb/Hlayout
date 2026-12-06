@@ -1801,7 +1801,7 @@ class LayoutCanvas(tk.Canvas):
         # Not on a wire bond: dragging its end point alone would pull it
         # off its finger or die pad (see _bond_pick()).
         vhit = self._hit_test_vertex(e.x, e.y)
-        if vhit and self._is_bond(vhit[0]):
+        if vhit and (self._is_bond(vhit[0]) or self._no_reshape(vhit[0])):
             vhit = None
         if vhit:
             shape, idx = vhit
@@ -1815,7 +1815,7 @@ class LayoutCanvas(tk.Canvas):
             return
 
         ehit = self._hit_test_edge(e.x, e.y)
-        if ehit and self._is_bond(ehit[0]):
+        if ehit and (self._is_bond(ehit[0]) or self._no_reshape(ehit[0])):
             ehit = None
         if ehit:
             shape, i, j = ehit
@@ -2901,6 +2901,21 @@ class LayoutCanvas(tk.Canvas):
                 _apply_translate(a, snap, ddx, ddy)
         self._after_edit()
         return True
+
+    def _no_reshape(self, shape) -> bool:
+        """Shapes a vertex or edge drag must not reshape: anything on the
+        bond layer (a bond's end disc -- a 16-sided circle 0.1 mm across,
+        so a click near a bond end used to catch one of its vertices and
+        drag it out into a long thin spike) and a small round land (a bond
+        finger: many vertices, under 1 mm). A click there picks the whole
+        shape instead (and _bond_pick() what the disc lands on)."""
+        blay = self._bond_layer_no()
+        if blay is not None and shape.layer == blay:
+            return True
+        if isinstance(shape, Polygon) and len(shape.points) >= 12:
+            x0, y0, x1, y1 = shape.bbox()
+            return x1 - x0 <= 1000 and y1 - y0 <= 1000
+        return False
 
     def _is_bond(self, shape) -> bool:
         """A wire bond's wire: a two-point Path on the bond layer."""

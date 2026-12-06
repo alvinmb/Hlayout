@@ -621,3 +621,31 @@ def test_arrow_key_press_nudges_the_selected_shape():
         assert rect.points[0] == (g, g)
     finally:
         app.destroy()
+
+
+def test_a_click_on_a_small_round_land_never_drags_one_vertex():
+    """A bond finger / bond disc is a many-sided circle: a click near it
+    used to catch one of its vertices and a drag pulled it out into a long
+    thin spike. Now the whole shape is picked; the circle keeps its shape."""
+    app, top = _make_app()
+    try:
+        import math as _m
+        pts = [(5000 + round(75 * _m.cos(2 * _m.pi * k / 32)),
+                5000 + round(75 * _m.sin(2 * _m.pi * k / 32))) for k in range(32)]
+        land = top.add_polygon(3, pts)
+        app.canvas.redraw()
+        app.canvas.zoom_to_window(4800, 4800, 5200, 5200) \
+            if hasattr(app.canvas, "zoom_to_window") else None
+        app.update()
+        px = app.canvas.to_px(*pts[0])
+        app.canvas._select_click(_ev(*px))
+        assert app.canvas.selected is None or app.canvas.selected[0] not in ("vertex", "edge")
+        if app.canvas.selected is not None:
+            tgt = app.canvas.to_px(pts[0][0] + 3000, pts[0][1])
+            app.canvas._on_drag_motion(_ev(*tgt))
+            app.canvas._on_release(_ev(*tgt))
+            xs = [p[0] for p in land.points]
+            ys = [p[1] for p in land.points]
+            assert abs((max(xs) - min(xs)) - (max(ys) - min(ys))) <= 4   # still round
+    finally:
+        app.destroy()
