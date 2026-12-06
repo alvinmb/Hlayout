@@ -3039,6 +3039,36 @@ class LayoutCanvas(tk.Canvas):
         hooks = getattr(self, "hybrid_hooks", None)
         return None if hooks is None else hooks.session
 
+    #: bond wires (chip and header bonds) are drawn this many times their
+    #: real diameter -- display only
+    WIRE_DRAW_FACTOR = 2.0
+
+    def _wire_px(self) -> float:
+        """On-screen width of a bond wire (WIRE_DRAW_FACTOR x the Wire
+        Bonds tab's wire width, at least 2 px): SLIs are drawn as thick."""
+        try:
+            w = float(load_bond_rules(self.library)["width"])
+        except Exception:
+            w = 0.0
+        return max(2.0, self.WIRE_DRAW_FACTOR * w * self.scale)
+
+    def _wire_bond_layers(self) -> set:
+        """The chip-bond layer (Wire Bonds tab) and a header-bond layer (a
+        layer named for header / package / pin bonds -- where Bond Header
+        Pins draws)."""
+        out = set()
+        b = self._bond_layer_no()
+        if b is not None:
+            out.add(b)
+        try:
+            for n in range(len(self.library.layers)):
+                nm = (self.library.layers[n].name or "").lower()
+                if "bond" in nm and ("header" in nm or "package" in nm or "pin" in nm):
+                    out.add(n)
+        except Exception:
+            pass
+        return out
+
     def _bond_layer_no(self):
         try:
             lay = int(load_bond_rules(self.library)["layer"])
@@ -3661,6 +3691,7 @@ class LayoutCanvas(tk.Canvas):
         # of it below. -1 (no layer configured) never matches a real
         # shape.layer, so the special-casing below is simply skipped.
         self._dielectric_layer_num = dielectric_layer_number(self.library)
+        self._wire_layers = self._wire_bond_layers()
         if self.show_grid:
             self._draw_grid()
         if self.cell_name and self.cell_name in self.library.cells:
@@ -3781,11 +3812,13 @@ class LayoutCanvas(tk.Canvas):
             if cls != "signal" and not self.sli_show_power:
                 continue
             col = self.SLI_COLORS.get(cls, "#ffe14d")
+            wpx = self._wire_px()
             for (x0, y0, x1, y1) in n["segments"]:
                 long_ = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 > self.SLI_LONG_UM
                 p0, p1 = self.to_px(x0, y0), self.to_px(x1, y1)
                 self.create_line(p0[0], p0[1], p1[0], p1[1], fill=self.SLI_LONG_COLOR if long_ else col,
-                                 width=self.SLI_THICK_PX if (long_ or cls != "signal") else 1,
+                                 width=max(wpx, self.SLI_THICK_PX) if (long_ or cls != "signal")
+                                 else wpx,
                                  dash=(4, 3) if long_ else None, tags=tag)
         if focus is not None:
             fc, r = self.SLI_FOCUS_COLOR, self.SLI_FOCUS_RING_PX
@@ -4542,6 +4575,12 @@ class LayoutCanvas(tk.Canvas):
                 px, py = self.to_px(*t(p))
                 coords += [px, py]
             width_px = max(1, shape.width * self.scale)
+            wire = (shape.layer in getattr(self, "_wire_layers", ()) and len(shape.points) == 2)
+            if wire:
+                # a bond wire drawn at twice its diameter (display only --
+                # the design keeps the real wire size), and never thinner
+                # than 2 px, so it reads against the copper
+                width_px = max(2, self.WIRE_DRAW_FACTOR * shape.width * self.scale)
             cap = tk.ROUND if shape.cap == PathCap.ROUND else (
                 tk.PROJECTING if shape.cap == PathCap.SQUARE else tk.BUTT)
             # Stipple the stroke with the layer's fill pattern too, so a
@@ -4550,7 +4589,7 @@ class LayoutCanvas(tk.Canvas):
             # is wide enough on screen for the pattern to read -- a
             # stippled 1-2 px line just turns dotty and can vanish (same
             # threshold the Path preview uses).
-            line_stipple = stipple if (stipple and width_px >= 3) else ""
+            line_stipple = stipple if (stipple and width_px >= 3 and not wire) else ""
             item = self.create_line(*coords, fill=color, width=width_px,
                                      capstyle=cap, joinstyle=tk.ROUND,
                                      stipple=line_stipple)

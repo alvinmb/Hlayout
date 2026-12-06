@@ -649,3 +649,34 @@ def test_a_click_on_a_small_round_land_never_drags_one_vertex():
             assert abs((max(xs) - min(xs)) - (max(ys) - min(ys))) <= 4   # still round
     finally:
         app.destroy()
+
+
+def test_bond_wires_are_drawn_twice_their_width():
+    from hlayout.io.techfile import save_bond_rules
+    app, top = _make_app()
+    try:
+        save_bond_rules(app.session.library,
+                        {"layer": 59, "width": 30, "pad": 100, "min_length": 200,
+                         "max_length": 4000})
+        wire = top.add_path(59, [(0, 0), (2000, 0)], 30)
+        track = top.add_path(3, [(0, 1000), (2000, 1000)], 30)
+        app.canvas.redraw()
+        w = {}
+        for item, (_k, shp) in app.canvas._item_to_shape.items():
+            if shp is wire or shp is track:
+                w[id(shp)] = float(app.canvas.itemcget(item, "width"))
+        assert abs(w[id(wire)] - max(2.0, 2 * w[id(track)])) < 1e-6
+    finally:
+        app.destroy()
+
+
+def test_slis_are_drawn_as_thick_as_bond_wires():
+    app, _top = _make_app()
+    try:
+        assert app.canvas._wire_px() >= 2.0
+        from hlayout.io.techfile import save_bond_rules
+        save_bond_rules(app.session.library, {"layer": 59, "width": 30, "pad": 100,
+                                               "min_length": 200, "max_length": 4000})
+        assert abs(app.canvas._wire_px() - max(2.0, 60 * app.canvas.scale)) < 1e-6
+    finally:
+        app.destroy()
