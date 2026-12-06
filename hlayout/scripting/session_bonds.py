@@ -299,6 +299,12 @@ class BondsMixin:
 
         dx = new_end[0] - moved_old[0]
         dy = new_end[1] - moved_old[1]
+        try:
+            shorts0 = {frozenset(x["nets"]) for x in self.find_shorts(cell_name=name)}
+        except Exception:
+            shorts0 = None
+        old_pts = list(path.points)
+        moved = []
         with self._batch():
             path.points = [new_end, fixed] if grab_first else [fixed, new_end]
             for ball in balls:
@@ -306,18 +312,32 @@ class BondsMixin:
                 c = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0)
                 if math.hypot(c[0] - moved_old[0], c[1] - moved_old[1]) <= 2.0:
                     ball.points = [(px + dx, py + dy) for px, py in ball.points]
-            # the bond finger under the moved end goes with it -- left
-            # behind it is a stray conductor dot and the bond lands on
-            # nothing. Onto copper already there: the old finger goes if
-            # nothing else uses it. A finger another bond lands on stays.
+            # the bond finger under the moved end always goes with it --
+            # left behind it is a stray conductor dot (tracks run to it
+            # stay where they are: the connection moved, their SLI shows).
+            # A finger another bond also lands on stays.
             for fg in self._fingers_at(cell, moved_old, r_layer):
-                if self._bond_ends_on(cell, fg, r_layer, exclude=path):
-                    continue
-                if self._copper_at(cell, new_end, r_layer, exclude=fg):
-                    if self._lone_finger(cell, fg, r_layer, exclude=path):
-                        cell.shapes[:] = [s for s in cell.shapes if s is not fg]
-                else:
+                if not self._bond_ends_on(cell, fg, r_layer, exclude=path):
                     _shift_shape(fg, dx, dy)
+                    moved.append(fg)
+            # never onto another net's copper: a bond end (or its finger)
+            # dropped on a foreign track joins the two nets
+            if shorts0 is not None:
+                new = [x for x in self.find_shorts(cell_name=name)
+                       if frozenset(x["nets"]) not in shorts0]
+                if new:
+                    path.points = old_pts
+                    for ball in balls:
+                        bx0, by0, bx1, by1 = ball.bbox()
+                        c = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0)
+                        if math.hypot(c[0] - new_end[0], c[1] - new_end[1]) <= 2.0:
+                            ball.points = [(px - dx, py - dy) for px, py in ball.points]
+                    for fg in moved:
+                        _shift_shape(fg, -dx, -dy)
+                    raise LayoutError(
+                        "that would join " + " and ".join(sorted(new[0]["nets"])) +
+                        " -- the bond end (and its finger) would land on the other "
+                        "net's copper")
         self._notify()
         return fixed, new_end
 

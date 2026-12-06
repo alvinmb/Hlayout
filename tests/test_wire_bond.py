@@ -439,10 +439,13 @@ def test_moving_a_bond_end_takes_its_finger_along():
     assert _fingers(s) == [(500, 1600), (2500, 1000)]   # no dot left behind
 
 
-def test_moving_a_bond_end_onto_copper_drops_the_unused_finger():
+def test_a_finger_with_a_track_still_follows_its_bond():
+    """The bond's end moves; its finger goes too, even with a track on it
+    (the track stays where it is) -- nothing round is left behind."""
     s = _with_fingers()
-    s.move_wire_bond((500, 1000), (50, 50))             # onto pad A
-    assert _fingers(s) == [(2500, 1000)]
+    s.path(3, [(500, 1000), (500, 3000)], 300)
+    s.move_wire_bond((500, 1000), (900, 1500))
+    assert _fingers(s) == [(900, 1500), (2500, 1000)]
 
 
 def test_deleting_a_bond_takes_its_unused_fingers_but_not_one_with_a_track():
@@ -451,4 +454,24 @@ def test_deleting_a_bond_takes_its_unused_fingers_but_not_one_with_a_track():
     s.delete_wire_bond((1500, 1000))
     assert _fingers(s) == [(2500, 1000)]
     s.undo()
+    assert _fingers(s) == [(500, 1000), (2500, 1000)]
+
+
+def test_a_bond_end_is_not_moved_onto_another_nets_copper():
+    """A move that would join two nets (the die pin's net and the copper
+    the end lands on) is refused and nothing moves: bond, ball, finger."""
+    from hlayout.core.errors import LayoutError as _LE
+    s = _with_fingers()
+    calls = {"n": 0}
+
+    def fake_shorts(cell_name=None):
+        calls["n"] += 1
+        return [] if calls["n"] == 1 else [{"nets": ["N1", "N2"], "pins": {}}]
+    s.find_shorts = fake_shorts
+    before = sorted(tuple(map(tuple, b.points)) for b in _bonds(s))
+    discs = sorted(tuple(round(v) for v in _bbox_centre(p)) for p in _polys(s))
+    with pytest.raises(_LE, match="N1 and N2"):
+        s.move_wire_bond((500, 1000), (500, 1500))
+    assert sorted(tuple(map(tuple, b.points)) for b in _bonds(s)) == before
+    assert sorted(tuple(round(v) for v in _bbox_centre(p)) for p in _polys(s)) == discs
     assert _fingers(s) == [(500, 1000), (2500, 1000)]

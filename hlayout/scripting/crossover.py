@@ -101,6 +101,33 @@ def _check(session, name, foreign, new_shapes, clearance, before_shorts):
                 f"{clearance / 1000:.2f} mm; pick the two points further from it")
 
 
+def _open_ends(session, name, a, b, la, tol) -> dict:
+    """``a`` and ``b`` on copper of one net that is not joined (an SLI):
+    {"a", "b", "length": 0} as rip_up() gives; LayoutError otherwise."""
+    from ..io.techfile import load_net_names
+    tr = session.net_tracer(cell_name=name)
+    t_ = max(float(tol), 2.0)
+    na, nb = tr.node_at(a[0], a[1], tol=t_), tr.node_at(b[0], b[1], tol=t_)
+    if na is None or nb is None:
+        raise LayoutError("click two points on copper of one net -- on a track either side "
+                          "of what it has to cross, or at the two ends of an SLI")
+    if tr.dsu.find(na) == tr.dsu.find(nb):
+        raise LayoutError("no single track joins the two points, and they are already "
+                          "connected another way -- click two points on one track")
+    names = load_net_names(session.library)
+    nets = []
+    for p in (a, b):
+        t0 = tr.trace_point(p[0], p[1], tol=t_)
+        if t0 is not None:
+            t0.name_from(names)
+            nets.append(t0.name if t0.name not in (None, "unnamed") else None)
+    if len(nets) == 2 and nets[0] and nets[1] and nets[0] != nets[1]:
+        raise LayoutError(f"the two points are on different nets ({nets[0]}, {nets[1]}) -- "
+                          "a crossover joins two pieces of one net")
+    return {"a": (float(a[0]), float(a[1]), la), "b": (float(b[0]), float(b[1]), la),
+            "length": 0}
+
+
 def add_crossover(session, a, b, kind: str = "cond2", cell_name: Optional[str] = None,
                   tol: float = 0.0) -> dict:
     """Cut the track between ``a`` and ``b`` (two points on one net) and
@@ -120,10 +147,10 @@ def add_crossover(session, a, b, kind: str = "cond2", cell_name: Optional[str] =
     R, H = _rules(session)
     clr = float(R.get("clearance", 100) or 100)
     tw = _track_width_at(cell, (la, lb), a, tol) or _track_width_at(cell, (la, lb), b, tol)
-    if tw is None:
-        raise LayoutError("pick two points on a track (on the same net, either side of "
-                          "what it has to cross)")
-    w = tw[1]
+    if tw is not None:
+        w = tw[1]
+    else:                    # pad to pad (an SLI): the net's signal width
+        w = float(R.get("signal_width", 300) or 300)
     diel = dielectric_layer_number(session.library)
     full = diel >= 0 and session._has_full_dielectric(cell, diel)
     if kind == "cond2" and diel < 0:
@@ -153,8 +180,10 @@ def add_crossover(session, a, b, kind: str = "cond2", cell_name: Optional[str] =
     with session._batch():
         cut = rip_up(session.library, cell, (la, lb), a, b, tol=tol)
         if cut is None:
-            raise LayoutError("no track joins the two points -- click two points on the "
-                              "same net's track")
+            # no track between them: two pieces of copper of one net not
+            # joined yet (an SLI -- a pad, a die's attach pad, a track end):
+            # the crossover makes the connection
+            cut = _open_ends(session, name, a, b, la, tol)
         pa = (int(round(cut["a"][0])), int(round(cut["a"][1])))
         pb = (int(round(cut["b"][0])), int(round(cut["b"][1])))
         span = math.hypot(pb[0] - pa[0], pb[1] - pa[1])

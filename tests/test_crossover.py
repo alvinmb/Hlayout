@@ -120,3 +120,23 @@ def test_a_jumper_outside_the_bond_lengths_or_too_near_other_copper_changes_noth
     with pytest.raises(LayoutError, match="clearance"):
         s.add_crossover((5700, 5000), (6900, 5000), kind="bond")      # land on B
     assert [(sh.layer, sh.bbox()) for sh in s.cell.shapes] == n0
+
+
+def test_a_crossover_can_make_an_unrouted_connection_pad_to_pad():
+    """No track yet: click the two ends of the SLI and the 2nd-conductor
+    crossover makes the connection, over net B's track."""
+    s = _board()
+    s.cell.shapes[:] = [sh for sh in s.cell.shapes
+                        if not (isinstance(sh, Path) and sh.layer == 3
+                                and [tuple(p) for p in sh.points] == [(600, 5000), (11400, 5000)])]
+    assert "IO.2" not in s.net_tracer(cell_name="TOP").trace_point(600, 5000).pins
+    r = s.add_crossover((600, 5000), (11400, 5000), kind="cond2")
+    assert r["kind"] == "cond2"
+    assert _nets(s) == []
+    assert "IO.2" in s.net_tracer(cell_name="TOP").trace_point(600, 5000).pins
+
+
+def test_a_crossover_never_joins_two_nets():
+    s = _board()
+    with pytest.raises(LayoutError):
+        s.add_crossover((600, 5000), (6000, 9400), kind="cond2")   # net A to net B
