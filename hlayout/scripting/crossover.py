@@ -115,14 +115,18 @@ def _open_ends(session, name, a, b, la, tol) -> dict:
         raise LayoutError("no single track joins the two points, and they are already "
                           "connected another way -- click two points on one track")
     names = load_net_names(session.library)
-    nets = []
+    nets, labels = [], []
     for p in (a, b):
         t0 = tr.trace_point(p[0], p[1], tol=t_)
         if t0 is not None:
             t0.name_from(names)
-            nets.append(t0.name if t0.name not in (None, "unnamed") else None)
-    if len(nets) == 2 and nets[0] and nets[1] and nets[0] != nets[1]:
-        raise LayoutError(f"the two points are on different nets ({nets[0]}, {nets[1]}) -- "
+            nets.append(set(t0.net_names))
+            labels.append(t0.name)
+    # one net in common is enough: a side may already be shorted to another
+    # net elsewhere (that short is reported on its own; joining this piece
+    # of the same net adds nothing to it)
+    if len(nets) == 2 and nets[0] and nets[1] and not (nets[0] & nets[1]):
+        raise LayoutError(f"the two points are on different nets ({labels[0]}, {labels[1]}) -- "
                           "a crossover joins two pieces of one net")
     return {"a": (float(a[0]), float(a[1]), la), "b": (float(b[0]), float(b[1]), la),
             "length": 0}

@@ -140,3 +140,19 @@ def test_a_crossover_never_joins_two_nets():
     s = _board()
     with pytest.raises(LayoutError):
         s.add_crossover((600, 5000), (6000, 9400), kind="cond2")   # net A to net B
+
+
+def test_a_crossover_onto_copper_already_shorted_elsewhere_still_joins_its_net():
+    """One side is net A shorted to net C somewhere else: a crossover from
+    the other piece of A is still allowed -- the existing short is reported
+    on its own, and this adds no new one."""
+    s = _board()
+    s.cell.shapes[:] = [sh for sh in s.cell.shapes
+                        if not (isinstance(sh, Path) and sh.layer == 3
+                                and [tuple(p) for p in sh.points] == [(600, 5000), (11400, 5000)])]
+    s.rect(3, 300, 300, 900, 900, pin="9")                    # net C's pad...
+    s.set_net_names({"IO.1": "A", "IO.2": "A", "IO.3": "B", "IO.4": "B", "IO.9": "C"})
+    s.path(3, [(600, 600), (600, 5000)], 300)                 # ...shorted onto A's pad 1
+    assert any(set(x["nets"]) == {"A", "C"} for x in s.find_shorts(cell_name="TOP"))
+    s.add_crossover((600, 5000), (11400, 5000), kind="cond2")
+    assert "IO.2" in s.net_tracer(cell_name="TOP").trace_point(600, 5000).pins
