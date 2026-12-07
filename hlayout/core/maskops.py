@@ -101,6 +101,11 @@ def _require_shapely():
         ) from _SHAPELY_IMPORT_ERROR
 
 
+#: how a Path's corners are stroked: round, as the Gerber's round aperture
+#: prints them and the canvas draws them
+PATH_JOIN = "round"
+
+
 def shape_to_shapely(shape):
     """Convert one layout shape to a shapely (multi)polygon, or None for
     a shape with no maskable filled area (Text, SRef). A Path is
@@ -113,7 +118,13 @@ def shape_to_shapely(shape):
         cap_style = _CAP_STYLE.get(shape.cap, "flat")
         if shape.width <= 0:
             return None
-        return line.buffer(shape.width / 2.0, cap_style=cap_style, join_style="mitre")
+        # round corners: what is printed -- the Gerber strokes a track
+        # with a round aperture -- and what the canvas draws. Mitred
+        # corners added copper that isn't there: a square corner, and at a
+        # sharp turn (a track that doubles back) a spike up to 5 half-widths
+        # long, which touched the next track over and made a short no one
+        # could see, and moved an SLI's end out into empty board.
+        return line.buffer(shape.width / 2.0, cap_style=cap_style, join_style=PATH_JOIN)
     if isinstance(shape, (Polygon, Rectangle)):
         return _ShapelyPolygon(shape.points)
     return None

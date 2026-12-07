@@ -161,3 +161,18 @@ def test_a_group_move_never_pulls_a_bond_off_its_die():
         assert (5000, 5000) in pts and (3000, 7300) in pts
     finally:
         app.destroy()
+
+
+def test_a_track_that_doubles_back_grows_no_spike():
+    """A hairpin in a track (up 0.3 mm, then back down) used to stroke into
+    a mitre spike 0.75 mm long -- copper not drawn, which shorted to the
+    track above. Corners are round, as printed (round Gerber aperture) and
+    drawn."""
+    from hlayout.core.maskops import shape_to_shapely
+    from hlayout.core.shapes import Path as P
+    hair = P(3, [(0, 0), (0, 300), (-100, -500)], 300)
+    g = shape_to_shapely(hair)
+    assert abs(g.bounds[3] - 450) < 1         # was ~1050: a 0.75 mm spike above the turn
+    sq = shape_to_shapely(P(3, [(0, 0), (1000, 0), (1000, 1000)], 300))
+    assert abs(sq.bounds[1] + 150) < 1 and abs(sq.bounds[2] - 1150) < 1
+    assert not sq.contains(__import__('shapely.geometry', fromlist=['Point']).Point(1140, -140))  # round outside corner

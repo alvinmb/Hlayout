@@ -73,17 +73,20 @@ def test_different_widths_are_not_joined():
     assert s.join_tracks()["joined"] == 0
 
 
-def test_a_corner_too_near_another_net_stays_split():
-    """Round-ended legs make a round corner; joined, the mitred corner
-    would come nearer the pad than the clearance."""
+def test_a_joined_corner_adds_no_copper_so_it_joins_even_near_another_net():
+    """Corners are stroked round (as printed): two round-ended legs and the
+    joined track are the same copper, so a pad just off the outside corner
+    is no reason to keep them apart."""
+    from hlayout.core.maskops import shape_to_shapely
     s = _board()
     s.path(3, [(1000, 1000), (5000, 1000)], 300, cap="round")
     s.path(3, [(5000, 1000), (5000, 4000)], 300, cap="round")
     s.rect(3, 5180, 700, 5400, 820)       # another net's pad off the outside corner
-    assert s.join_tracks()["joined"] == 0
-    s.cell.shapes.pop()                    # the pad gone: the corner joins
+    before = [shape_to_shapely(t) for t in _tracks(s)]
     assert s.join_tracks()["joined"] == 1
-
+    after = shape_to_shapely(_tracks(s)[0])
+    from shapely.ops import unary_union
+    assert after.symmetric_difference(unary_union(before)).area < 50
 
 def test_no_more_than_200_points():
     s = _board()
