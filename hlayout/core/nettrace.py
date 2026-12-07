@@ -81,20 +81,25 @@ class NetTracer:
 
     def __init__(self, library, cell, conductor_layers: Iterable[int],
                  dielectric_layer: Optional[int] = None, fill_datatype: int = 1,
-                 extra_pins=None):
+                 extra_pins=None, extra_links=None):
         """``extra_pins``: [((x, y), "REF.PIN")] -- pins reached off the
         conductors, named on the copper under the point: a bare die's pad
         at the far end of its wire bond (the bond finger), so a track from
-        finger to finger still carries its net."""
+        finger to finger still carries its net. ``extra_links``:
+        [((x, y), (x, y))] -- the copper under the two points is one net: a
+        wire-bond jumper between two lands."""
+        from shapely.geometry import Point as Point_
         from shapely.ops import unary_union
         from shapely.strtree import STRtree
 
         self.layers = [int(l) for l in conductor_layers]
         self.nodes: List[Tuple[int, object]] = []          # (layer, polygon)
         pinned = []                                          # (layer, geom, "REF.PIN")
+        self._raw = {}            # layer -> the shapes before they were merged
         for lay in self.layers:
             flat = _Flat()
             _flatten(library, cell, {lay}, set(), None, flat)
+            self._raw[lay] = [g for g in flat.copper if g is not None and not g.is_empty]
             for g in _components(flat.copper):
                 self.nodes.append((lay, g))
             for g, ref, pin, on_cu in flat.pinned:
@@ -129,6 +134,7 @@ class NetTracer:
                 # A window always opens the dielectric, even where a fill
                 # made before the via was dropped still covers it.
                 fill = fill.difference(windows)
+        self._fill, self._windows = fill, windows
 
         # inter-layer contacts: overlap, minus wherever dielectric covers it
         for i, (li, gi) in enumerate(self.nodes):
@@ -150,7 +156,10 @@ class NetTracer:
         self.pin_node: Dict[str, int] = {}
         self._pin_box: Dict[str, Tuple[float, float, float, float]] = {}
         self.node_pins: Dict[int, List[str]] = {}
+        self._pin_geom: Dict[str, Tuple[int, object]] = {}
+        self._links = list(extra_links or ())
         for lay, g, name in pinned:
+            self._pin_geom.setdefault(name, (lay, g))
             for j in self._query(g):
                 if self.nodes[j][0] == lay and self._geoms[j].intersects(g):
                     self.pin_node.setdefault(name, j)
@@ -165,6 +174,111 @@ class NetTracer:
                 self.pin_node[name] = j
                 self._pin_box[name] = (x, y, x, y)
                 self.node_pins.setdefault(j, []).append(name)
+                self._pin_geom[name] = (self.nodes[j][0], Point_(x, y).buffer(2.0))
+        for (ax, ay), (bx, by) in extra_links or ():
+            ja, jb = self.node_at(ax, ay, tol=2.0), self.node_at(bx, by, tol=2.0)
+            if ja is not None and jb is not None:
+                self.dsu.union(ja, jb)
+
+    def _contact(self, ga, gb) -> object:
+        """Where copper on two different conductors connects (their overlap
+        less the dielectric), as the tracer decides it."""
+        ov = ga.intersection(gb)
+        if ov.is_empty:
+            return ov
+        if self._fill is not None:
+            ov = ov.difference(self._fill)
+        elif self._windows is not None:
+            ov = ov.intersection(self._windows)
+        return ov
+
+    def meeting_points(self, pins_by_net: Dict[str, List[str]], limit: int = 12) -> list:
+        """Where the copper of different nets meets inside one shorted
+        group: [{"at": (x, y), "nets": [a, b], "how": "touch" | "via" |
+        "pin" | "jumper"}]. Each net grows out from its own pads, shape by
+        shape (the drawn shapes, before they were merged into one piece);
+        where two nets' growth meets is a place they are joined -- two
+        tracks touching, a contact through the dielectric, a bond landing
+        on another net's track."""
+        from collections import deque
+        from shapely.strtree import STRtree
+        nodes = {self.pin_node[p] for ps in pins_by_net.values() for p in ps
+                 if p in self.pin_node}
+        roots = {self.dsu.find(j) for j in nodes}
+        keep = [self._geoms[k] for k in range(len(self.nodes)) if self.dsu.find(k) in roots]
+        if not keep:
+            return []
+        from shapely.ops import unary_union
+        zone = unary_union(keep).buffer(1.0)
+        pieces = []                                          # (layer, geom)
+        for lay, gs in self._raw.items():
+            pieces += [(lay, g) for g in gs if g.intersects(zone)]
+        if not pieces:
+            return []
+        geoms = [g for _l, g in pieces]
+        tree = STRtree(geoms)
+
+        def q(g):
+            return [int(k) for k in tree.query(g)]
+        lab, seeds_multi, dq = {}, [], deque()
+        for net, ps in pins_by_net.items():
+            for p in ps:
+                pg = self._pin_geom.get(p)
+                if pg is None:
+                    continue
+                lay, g = pg
+                for k in q(g):
+                    if pieces[k][0] == lay and geoms[k].intersects(g):
+                        if k in lab and lab[k] != net:
+                            c = geoms[k].intersection(g).representative_point()
+                            seeds_multi.append({"at": (round(c.x), round(c.y)),
+                                                "nets": sorted({lab[k], net}), "how": "pin"})
+                        elif k not in lab:
+                            lab[k] = net
+                            dq.append(k)
+        link_pairs = []
+        for (ax, ay), (bx, by) in self._links:
+            from shapely.geometry import Point as _P
+            ka = [k for k in q(_P(ax, ay).buffer(2.0)) if geoms[k].distance(_P(ax, ay)) <= 2.0]
+            kb = [k for k in q(_P(bx, by).buffer(2.0)) if geoms[k].distance(_P(bx, by)) <= 2.0]
+            for i in ka:
+                for j in kb:
+                    link_pairs.append((i, j, ((ax + bx) / 2.0, (ay + by) / 2.0)))
+        jl = {}
+        for i, j, m in link_pairs:
+            jl.setdefault(i, []).append((j, m))
+            jl.setdefault(j, []).append((i, m))
+        out = list(seeds_multi)
+        seen = {o["at"] for o in out}
+        while dq and len(out) < limit:
+            i = dq.popleft()
+            gi, li = geoms[i], pieces[i][0]
+            nbrs = []
+            for k in q(gi):
+                if k == i:
+                    continue
+                lk = pieces[k][0]
+                if lk == li:
+                    if gi.intersects(geoms[k]):
+                        nbrs.append((k, "touch", gi.intersection(geoms[k])))
+                else:
+                    ov = self._contact(gi, geoms[k])
+                    if not ov.is_empty and ov.area >= MIN_CONTACT_AREA:
+                        nbrs.append((k, "via", ov))
+            for k, m in jl.get(i, []):
+                from shapely.geometry import Point as _P
+                nbrs.append((k, "jumper", _P(*m)))
+            for k, how, where in nbrs:
+                if k not in lab:
+                    lab[k] = lab[i]
+                    dq.append(k)
+                elif lab[k] != lab[i]:
+                    c = where.representative_point() if not where.is_empty else gi.centroid
+                    xy = (round(c.x), round(c.y))
+                    if xy not in seen:
+                        seen.add(xy)
+                        out.append({"at": xy, "nets": sorted({lab[i], lab[k]}), "how": how})
+        return out
 
     def pin_box(self, name):
         """(x0, y0, x1, y1) of the named pad, or None."""

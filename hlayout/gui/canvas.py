@@ -1880,10 +1880,9 @@ class LayoutCanvas(tk.Canvas):
             # the whole group selected and drag it together.
             self._group_drag = True
             self._drag_start_mouse = self.to_dbu(e.x, e.y)
-            self._group_snapshot = [(k, s, _geom_snapshot(k, s)) for k, s in self.selected_multi]
-            in_group = {id(s) for _k, s in self.selected_multi}
-            self._die_attached = [(a, snap) for a, snap in self._fanout_of(
-                [s for k, s in self.selected_multi if k == "sref"]) if id(a) not in in_group]
+            movers, self._die_attached, self._group_bond_att = self._group_carry(
+                self.selected_multi)
+            self._group_snapshot = [(k, s, _geom_snapshot(k, s)) for k, s in movers]
             self.redraw()
             return
 
@@ -2126,6 +2125,7 @@ class LayoutCanvas(tk.Canvas):
             _apply_translate(shape, snapshot, dx, dy)
         for a, snap in self._die_attached:
             _apply_translate(a, snap, dx, dy)
+        _apply_attachments(getattr(self, "_group_bond_att", None), dx, dy)
         self._schedule_redraw()
 
     def _schedule_redraw(self):
@@ -2710,10 +2710,14 @@ class LayoutCanvas(tk.Canvas):
         if self.draw_mode != "select":
             return False
         if self.selected_multi:
+            movers, carried, bond_att = self._group_carry(self.selected_multi)
             self.checkpoint()
-            for kind, shape in self.selected_multi:
+            for kind, shape in movers:
                 snapshot = _geom_snapshot(kind, shape)
                 _apply_translate(shape, snapshot, dx, dy)
+            for a, snap in carried:
+                _apply_translate(a, snap, dx, dy)
+            _apply_attachments(bond_att, dx, dy)
             self._after_edit()
             return True
         if self.selected is None:
@@ -2834,15 +2838,15 @@ class LayoutCanvas(tk.Canvas):
             if done is not None:
                 return done
         if self.selected_multi:
-            # a die in the group takes its wire bonds and fingers, as a drag does
-            in_group = {id(s_) for _k, s_ in self.selected_multi}
-            carried = [(a, snap) for a, snap in self._fanout_of(
-                [s_ for k, s_ in self.selected_multi if k == "sref"]) if id(a) not in in_group]
+            # a die in the group takes its wire bonds and fingers, a finger
+            # the ends of its bonds -- as a drag does
+            movers, carried, bond_att = self._group_carry(self.selected_multi)
             self.checkpoint()
-            for kind, shape in self.selected_multi:
+            for kind, shape in movers:
                 _apply_translate(shape, _geom_snapshot(kind, shape), ddx, ddy)
             for a, snap in carried:
                 _apply_translate(a, snap, ddx, ddy)
+            _apply_attachments(bond_att, ddx, ddy)
             self._after_edit()
             return True
         if self.selected is None:
@@ -2923,13 +2927,75 @@ class LayoutCanvas(tk.Canvas):
         return (blay is not None and isinstance(shape, Path) and shape.layer == blay
                 and len(shape.points) == 2)
 
+    def _group_carry(self, items):
+        """A window-selected group about to move: (movers, carried,
+        bond_att). Wire-bond items never move as loose shapes -- a bond
+        wire or end disc in the group dragged on its own pulled its die end
+        off the die pad. They move with what they are attached to: a die in
+        the group takes its bonds and fingers (``carried``, as
+        _fanout_of()), a bond finger in the group the ends of its bonds and
+        their discs (``bond_att``, _apply_attachments() form)."""
+        wl = self._wire_bond_layers()
+        movers = [(k, s) for k, s in items if not (k == "shape" and s.layer in wl)]
+        in_group = {id(s) for _k, s in movers}
+        carried = [(a, snap) for a, snap in self._fanout_of(
+            [s for k, s in movers if k == "sref"]) if id(a) not in in_group]
+        taken = {id(a) for a, _snap in carried} | in_group
+        bond_att = []
+        for k, s in movers:
+            if k != "shape":
+                continue
+            for att in self._bond_attachments(s):
+                if id(att[1]) not in taken:
+                    bond_att.append(att)
+                    taken.add(id(att[1]))
+        return movers, carried, bond_att
+
+    def _bond_land_end(self, bond):
+        """The substrate end of a die-to-substrate bond wire (the end not on
+        a die pad), or None for a jumper / a bond not on a die."""
+        try:
+            from ..scripting.fanout import _xf, die_pads
+            br = load_bond_rules(self.library)
+            pl = [int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0]
+        except Exception:
+            return None
+        cell = self.library.cells.get(self.cell_name)
+        if not pl or cell is None:
+            return None
+        pads = []
+        for r in cell.srefs:
+            if r.label:
+                f = _xf(r)
+                pads += [f(v) for v in die_pads(self.library, r.cell_name, pl).values()]
+        on = [any(abs(p[0] - w[0]) <= 2 and abs(p[1] - w[1]) <= 2 for w in pads)
+              for p in bond.points]
+        if on[0] and not on[1]:
+            return tuple(bond.points[1])
+        if on[1] and not on[0]:
+            return tuple(bond.points[0])
+        return None
+
     def _bond_pick(self, kind, shape):
         """A click on a bond's end disc picks what the bond lands on: the
         bond finger under it (it moves with its bonds), else the die whose
         pad it sits on -- so a drag or arrow there never pulls one bond
         end off on its own. A disc on bare substrate stays picked (it moves
-        its bond end)."""
+        its bond end). A click on a die bond's WIRE picks what its
+        substrate end lands on the same way (the finger, else that end's
+        disc): dragging the whole wire pulled its die end off the pad."""
         blay = self._bond_layer_no()
+        if kind == "shape" and blay is not None and self._is_bond(shape):
+            land = self._bond_land_end(shape)
+            cell = self.library.cells.get(self.cell_name)
+            if land is not None and cell is not None:
+                disc = next((d for d in cell.shapes if d.layer == blay and not self._is_bond(d)
+                             and hasattr(d, "bbox")
+                             and abs((d.bbox()[0] + d.bbox()[2]) / 2.0 - land[0]) <= 2
+                             and abs((d.bbox()[1] + d.bbox()[3]) / 2.0 - land[1]) <= 2), None)
+                if disc is not None:
+                    return self._bond_pick("shape", disc)
+            return kind, shape
         if kind != "shape" or blay is None or shape.layer != blay or self._is_bond(shape):
             return kind, shape
         cell = self.library.cells.get(self.cell_name)
@@ -3140,7 +3206,22 @@ class LayoutCanvas(tk.Canvas):
             return None
         try:
             if shape.layer == blay and isinstance(shape, Path) and len(shape.points) == 2:
-                # the whole bond: the wire and both its discs
+                land = self._bond_land_end(shape)
+                if land is not None:
+                    # a die bond: its substrate end moves (with its finger)
+                    # -- never the die end, which would leave the pad
+                    pad, _pid = session._hybrid_pad_at(cell, land, 0.0)
+                    if pad is not None:
+                        x0, y0, x1, y1 = pad.bbox()
+                        c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+                        session.move_bond_finger(c, (c[0] + ddx, c[1] + ddy),
+                                                 cell_name=self.cell_name)
+                    else:
+                        session.move_wire_bond(land, (land[0] + ddx, land[1] + ddy),
+                                               cell_name=self.cell_name)
+                    self._after_edit()
+                    return True
+                # a jumper: the wire and both its discs
                 (ax, ay), (bx, by) = shape.points
                 found = session.find_wire_bond(((ax + bx) / 2.0, (ay + by) / 2.0),
                                                cell_name=self.cell_name)
@@ -3159,7 +3240,7 @@ class LayoutCanvas(tk.Canvas):
                 return True
             on_it = any(x0 - 1 <= ex <= x1 + 1 and y0 - 1 <= ey <= y1 + 1
                         for sh in bonds for ex, ey in sh.points)
-            if not on_it or not isinstance(shape, Rectangle):
+            if not on_it or not isinstance(shape, (Rectangle, Polygon)):
                 return None
             pad, _pid = session._hybrid_pad_at(cell, c, 0.0)
             if pad is not shape:

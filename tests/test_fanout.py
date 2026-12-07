@@ -181,7 +181,12 @@ def test_a_finger_whose_bond_was_moved_off_it_still_moves_and_rebonds():
     f = sorted(_fingers(s), key=lambda r: r.bbox()[0])[0]
     x0, y0, x1, y1 = f.bbox()
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    s.move_wire_bond((cx, cy), (x0 - 150, cy))                   # the bond end now off the finger
+    # the bond end now just off the finger (pulled by hand -- Move Wire
+    # Bond takes the finger along, so set the end directly)
+    b = next(b for b in _bonds(s) if any(abs(p[0] - cx) <= 2 and abs(p[1] - cy) <= 2
+                                         for p in b.points))
+    b.points = [(round(x0 - 150), round(cy)) if abs(p[0] - cx) <= 2 and abs(p[1] - cy) <= 2
+                else tuple(p) for p in b.points]
     r = s.move_bond_finger((cx, cy), (cx - 400, cy))
     assert r["rebonded"] and r["wires"]
     ends = [tuple(b.points[k]) for b in _bonds(s) for k in (0, -1)]

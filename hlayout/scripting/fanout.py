@@ -554,13 +554,20 @@ def carry_bonds(session, cell_name: str, moved: dict, tol: float = 2.0) -> dict:
     return out
 
 
+#: a bond end this near (um) a die pad but not on it is a die bond knocked off
+#: its pad, not a jumper
+OFF_PAD_REACH = 600.0
+
+
 def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
     """Every die-pad-to-substrate wire bond that is broken: its substrate
     end lands on nothing (no finger, land or pad under it), or it is longer
     or shorter than the Wire Bonds tab allows. Die-to-die bonds and bonds
     with no die end (header bonds) are not checked. Returns [{"die",
     "pin", "end" (the substrate end), "length", "why"}]; [] when the bond
-    rules name no bond layer or die pad layers."""
+    rules name no bond layer or die pad layers. A bond with no end on a
+    die pad but one end within OFF_PAD_REACH of a pad, on no copper, is a
+    die bond knocked off its pad: reported against that pad."""
     from ..io.techfile import load_bond_rules
     lib = session.library
     cell = lib.cells.get(cell_name)
@@ -583,11 +590,20 @@ def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
             if abs(p[0] - w[0]) <= tol and abs(p[1] - w[1]) <= tol:
                 return ref, pin
         return None
+    # what a bond can land on: copper on the routing conductors (not the
+    # substrate outline, a keep-out or a dielectric, whose boxes cover the
+    # whole board)
+    try:
+        cu = {l for l in session._route_layers() if l is not None and l >= 0}
+    except Exception:
+        cu = set()
     lands = [sh.bbox() for sh in cell.shapes
-             if sh.layer != blay and hasattr(sh, "bbox") and not isinstance(sh, Path)]
+             if sh.layer != blay and (not cu or sh.layer in cu) and hasattr(sh, "bbox")
+             and not isinstance(sh, Path)]
     # a track counts where its copper is, not its whole bounding box (an
     # L-shaped track's box covers empty board a lost finger left behind)
-    tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer != blay]
+    tracks = [sh for sh in cell.shapes if isinstance(sh, Path) and sh.layer != blay
+              and (not cu or sh.layer in cu)]
 
     def on_track(p):
         for t in tracks:
@@ -606,8 +622,23 @@ def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
             continue
         a, b = tuple(sh.points[0]), tuple(sh.points[1])
         oa, ob = owner(a), owner(b)
-        if (oa is None) == (ob is None):
-            continue                              # die to die, or no die end
+        if oa is None and ob is None:
+            # no end on a die pad: a jumper -- or a die bond knocked off
+            # its pad (moved as a whole), which connects nothing at all
+            near = min(((math.hypot(e[0] - w[0], e[1] - w[1]), ref, pin, e)
+                        for ref, pin, w in pads for e in (a, b)), default=None)
+            if near is not None and near[0] <= OFF_PAD_REACH and not on_track(near[3]) \
+                    and not any(x0 - tol <= near[3][0] <= x1 + tol and y0 - tol <= near[3][1] <= y1 + tol
+                                for x0, y0, x1, y1 in lands):
+                # (a jumper's end sits on its land; a knocked-off die end on no copper)
+                d, ref, pin, e = near
+                out.append({"die": ref, "pin": pin, "end": e,
+                            "length": round(math.hypot(b[0] - a[0], b[1] - a[1])),
+                            "why": f"its die end is {d / 1000:.2f} mm off the {ref}.{pin} pad "
+                                   "(the bond connects nothing)"})
+            continue
+        if oa is not None and ob is not None:
+            continue                              # die to die
         (ref, pin), land = (oa, b) if oa else (ob, a)
         length = math.hypot(b[0] - a[0], b[1] - a[1])
         why = []

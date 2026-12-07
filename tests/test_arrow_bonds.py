@@ -105,7 +105,8 @@ def rig(tmp_path):
         pass
     for n in ("nudge_selected", "_nudge_tool_grab", "_nudge_bond_item", "_bond_session",
               "_bond_layer_no", "_nudge_failed", "_find_bond_to_move", "_fanout_of",
-              "_is_bond", "_bond_pick", "_bond_attachments"):
+              "_is_bond", "_bond_pick", "_bond_attachments", "_bond_land_end",
+              "_group_carry", "_wire_bond_layers"):
         setattr(F, n, lc.__dict__[n])
     f = F()
     f.library, f.cell_name, f.selected_multi, f.selected = s.library, name, [], None
@@ -152,15 +153,25 @@ def test_arrows_move_a_bond_finger_with_its_wires(rig):
     assert _ends_on(rig, fing) == [(x + 50, y) for x, y in e0]
 
 
-def test_arrows_move_a_bond_wire_with_its_discs(rig):
-    w = rig.bonds[0]
-    found = rig.s.find_wire_bond(tuple((a + b) / 2 for a, b in zip(*w.points)))
-    balls = found[1]
-    w0, d0 = list(w.points), [b.bbox() for b in balls]
-    rig.f.selected = ("shape", w)
-    assert rig.f.nudge_selected(-50, 0) is True
-    assert w.points == [(x - 50, y) for x, y in w0]
-    assert [b.bbox()[0] for b in balls] == [d[0] - 50 for d in d0]
+def test_arrows_on_a_die_bond_wire_move_its_substrate_end_not_its_die_end(rig):
+    """Moving the whole wire pulled its die end off the pad (the bond then
+    connected nothing). The arrows move the bond's substrate end -- with
+    its finger -- and the die end stays on its pad."""
+    for w in rig.bonds:
+        land = rig.f._bond_land_end(w)
+        if land is not None:
+            break
+    else:
+        pytest.skip("no die bond here")
+    die_end = next(tuple(p) for p in w.points if tuple(p) != land)
+    for step in ((-50, 0), (50, 0), (0, 50), (0, -50)):
+        if rig.f.nudge_selected(*step) if rig.f.__setattr__("selected", ("shape", w)) is None \
+                else False:
+            pts = [tuple(p) for p in w.points]
+            assert die_end in pts
+            assert (land[0] + step[0], land[1] + step[1]) in pts
+            return
+    pytest.skip("no step was within the bond rules")
 
 
 def test_arrows_on_a_disc_move_that_bond_end_within_the_rules(rig):

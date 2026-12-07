@@ -25,10 +25,9 @@ class NetsMixin:
         nets (net names, see import_net_names()). Spacing DRC can't see
         these -- touching copper of two nets is one shape to it. Returns
         [{"nets": [names], "pins": {net: [pads]}, "at": [(x, y)]}] -- ``at``
-        the via windows / crossings where the nets' copper meets."""
-        from collections import deque
-        from shapely.geometry import box as _box
-        from shapely.ops import unary_union
+        the via windows / crossings where the nets' copper meets, ``where``
+        [{"at", "nets", "how"}] what meets there (see
+        NetTracer.meeting_points)."""
         from ..io.techfile import load_net_names
         names = load_net_names(self.library)
         if not names:
@@ -40,42 +39,17 @@ class NetsMixin:
             if p in tr.pin_node:
                 groups.setdefault(tr.dsu.find(tr.pin_node[p]), {}).setdefault(n, []).append(p)
         out = []
-        cell = self.library.get_cell(name)
-        diel = dielectric_layer_number(self.library)
-        wins = unary_union([_box(*sh.bbox()) for sh in cell.shapes if sh.layer == diel
-                            and getattr(sh, "datatype", 0) == 0 and hasattr(sh, "bbox")]) \
-            if diel >= 0 else None
-        nodes, geoms = tr.nodes, tr._geoms
         for root, by_net in groups.items():
             if len(by_net) < 2:
                 continue
-            # where do the nets meet? grow each net out from its own pads
-            lab, q, at = {}, deque(), []
-            for n, pins in by_net.items():
-                for p in pins:
-                    j = tr.pin_node[p]
-                    if j not in lab:
-                        lab[j] = n
-                        q.append(j)
-            while q and len(at) < 6:
-                j = q.popleft()
-                for k in tr._query(geoms[j]):
-                    if k == j or not geoms[k].intersects(geoms[j]):
-                        continue
-                    ov = geoms[k].intersection(geoms[j])
-                    if nodes[k][0] != nodes[j][0] and wins is not None and \
-                            ov.intersection(wins).area < 1:
-                        continue
-                    if k not in lab:
-                        lab[k] = lab[j]
-                        q.append(k)
-                    elif lab[k] != lab[j]:
-                        c = ov.representative_point()
-                        xy = (round(c.x), round(c.y))
-                        if xy not in at:
-                            at.append(xy)
+            # where do the nets meet? each grows out from its own pads,
+            # drawn shape by drawn shape (see NetTracer.meeting_points)
+            try:
+                meet = tr.meeting_points(by_net)
+            except Exception:
+                meet = []
             out.append({"nets": sorted(by_net), "pins": {n: sorted(v) for n, v in by_net.items()},
-                        "at": at})
+                        "at": [m["at"] for m in meet], "where": meet})
         return out
 
     def net_tracer(self, layers=None, cell_name: Optional[str] = None):
@@ -103,51 +77,91 @@ class NetsMixin:
         if diel in layers:
             diel = -1
         cell = self.library.get_cell(name)
+        pins, links = self._bond_pins(cell, links=True)
         return NetTracer(self.library, cell, layers,
                          dielectric_layer=diel if diel >= 0 else None,
                          fill_datatype=self.DIELECTRIC_FILL_DATATYPE,
-                         extra_pins=self._bond_pins(cell))
+                         extra_pins=pins, extra_links=links)
 
-    def _bond_pins(self, cell, tol: float = 2.0) -> list:
-        """[((x, y), "REF.PIN")]: for each wire bond with one end on a
-        placed part's pad on the isolated pad layers (a bare die, a header
-        pin), its other end -- where that pin's net reaches the substrate
-        copper (its bond finger, its I/O pad)."""
+    def _wire_layers(self) -> list:
+        """The layers wire bonds are drawn on: the Wire Bonds tab's (chip
+        bonds) and a layer named for header / package bonds (where Bond
+        Header Pins draws)."""
+        from ..io.techfile import load_bond_rules
+        out = []
+        try:
+            b = int(load_bond_rules(self.library).get("layer", -1))
+            if b >= 0:
+                out.append(b)
+        except Exception:
+            pass
+        try:
+            from .iopads import _header_bond_layer
+            h = int(_header_bond_layer(self))
+            if h >= 0 and h not in out:
+                out.append(h)
+        except Exception:
+            pass
+        return out
+
+    def _bond_pins(self, cell, tol: float = 2.0, links: bool = False):
+        """[((x, y), "REF.PIN")]: for each wire bond (chip or header bond)
+        with one end on a placed part's pad on the isolated pad layers (a
+        bare die, a header pin), its other end -- where that pin's net
+        reaches the substrate copper (its bond finger, its I/O pad).
+        ``links=True``: (pins, jumpers), jumpers [((x, y), (x, y))] the two
+        ends of each bond with no pad at either end (a wire-bond jumper
+        between two lands -- the copper at its ends is one net)."""
         from ..core.shapes import Path as _P
         from ..io.techfile import load_bond_rules
         from .fanout import _xf, die_pads
+        empty = ([], []) if links else []
         try:
             br = load_bond_rules(self.library)
         except Exception:
-            return []
-        blay = int(br.get("layer", -1))
+            return empty
+        wl = set(self._wire_layers())
         pad_layers = [int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0]
-        if blay < 0 or not pad_layers:
-            return []
-        pads = []
+        if not wl:
+            return empty
+        pads, boxes = [], []
         for r in cell.srefs:
             if r.label:
                 f = _xf(r)
-                pads += [(f(v), f"{r.label}.{p}")
-                         for p, v in die_pads(self.library, r.cell_name, pad_layers).items()]
-        if not pads:
-            return []
+                dp = die_pads(self.library, r.cell_name, pad_layers) if pad_layers else {}
+                pads += [(f(v), f"{r.label}.{p}") for p, v in dp.items()]
+                if dp:
+                    try:
+                        bb = self.library.cell_bbox(r.cell_name)
+                        cs = [f((bb[0], bb[1])), f((bb[2], bb[3]))]
+                        boxes.append((min(c[0] for c in cs), min(c[1] for c in cs),
+                                      max(c[0] for c in cs), max(c[1] for c in cs)))
+                    except Exception:
+                        pass
+
+        def on_part(p):
+            return any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for x0, y0, x1, y1 in boxes)
 
         def owner(p):
             for w, name in pads:
                 if abs(p[0] - w[0]) <= tol and abs(p[1] - w[1]) <= tol:
                     return name
             return None
-        out = []
+        out, jumpers = [], []
         for sh in cell.shapes:
-            if isinstance(sh, _P) and sh.layer == blay and len(sh.points) == 2:
+            if isinstance(sh, _P) and sh.layer in wl and len(sh.points) == 2:
                 a, b = tuple(sh.points[0]), tuple(sh.points[1])
                 oa, ob = owner(a), owner(b)
                 if oa and not ob:
                     out.append((b, oa))
                 elif ob and not oa:
                     out.append((a, ob))
-        return out
+                elif not oa and not ob and pad_layers and not on_part(a) and not on_part(b):
+                    # a jumper between two lands -- not a die bond knocked
+                    # off its pad (its end over the part would join the
+                    # die's attach pad to the finger)
+                    jumpers.append((a, b))
+        return (out, jumpers) if links else out
 
     def highlight_net(self, target, layers=None, cell_name: Optional[str] = None,
                       prefer_layer=None, tol: float = 0.0, notify: bool = True):

@@ -938,10 +938,12 @@ def sli(session, cell_name=None, nets=None, unrouted_only=True):
     if not names:
         return {"nets": [], "total": 0.0}
     pts = {}
+    keys = {}                        # net -> the "REF.PIN" of each point, in order
     for pin, b in io_pads(lib, cell, session._boundary_layer()):
         net = names.get(f"IO.{pin}")
         if net:
             pts.setdefault(net, []).append(((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))
+            keys.setdefault(net, []).append(f"IO.{pin}")
     # "REF.PIN" -> where its wire bond lands on the substrate
     landing = {}
     try:
@@ -983,6 +985,7 @@ def sli(session, cell_name=None, nets=None, unrouted_only=True):
                                   for e in hb_ends):
                     continue
                 pts.setdefault(net, []).append(p_)
+                keys.setdefault(net, []).append(key)
     tracer = _routed_tracer(session, cell, name) if unrouted_only else None
     out, total, complete = [], 0.0, 0
     for net, p in pts.items():
@@ -994,7 +997,7 @@ def sli(session, cell_name=None, nets=None, unrouted_only=True):
             length, edges = mst(p)
             segs = [(p[a][0], p[a][1], p[b][0], p[b][1]) for a, b in edges]
         else:
-            length, segs = _unrouted_tree(tracer, p)
+            length, segs = _unrouted_tree(tracer, p, keys.get(net))
             if not segs:
                 complete += 1
                 continue
@@ -1019,17 +1022,29 @@ def _routed_tracer(session, cell, name):
         return None
 
 
-def _unrouted_tree(tracer, pts):
+def _unrouted_tree(tracer, pts, keys=None):
     """(length, segments) of the minimum tree joining the copper islands
     ``pts`` sit on: points on the same routed copper are one island, and
     each pair of islands is joined between the nearest points of their
     COPPER -- so once part of a net is routed, its SLI runs from the end
-    of that trace, not from the pad it started at."""
+    of that trace, not from the pad it started at.
+
+    ``keys`` (the "REF.PIN" of each point): a pin's copper is the copper
+    the net tracer puts it on (its pad, or for a bonded die pad its bond
+    finger) -- the same that shorts and Highlight Net use. A pin the
+    tracer has on no copper (a die pad with no bond, a bond landing on
+    bare board) is a point of its own; it is never joined to copper that
+    merely lies under or beside it (a die pad over its own attach pad, a
+    landing 0.05 mm off a track), which made SLIs vanish."""
     from shapely.geometry import Point
     from shapely.ops import nearest_points, unary_union
     groups, alone = {}, []
-    for x, y in pts:
-        node = tracer.node_at(x, y, tol=50.0)
+    for i, (x, y) in enumerate(pts):
+        key = keys[i] if keys and i < len(keys) else None
+        if key is not None:
+            node = tracer.pin_node.get(key)
+        else:
+            node = tracer.node_at(x, y, tol=50.0)
         if node is None:
             alone.append(Point(x, y))
         else:

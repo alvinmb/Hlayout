@@ -1,0 +1,163 @@
+# HLayout - thick-film hybrid circuit layout
+# Copyright (C) 2026 Alvin Brown
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""One connectivity model for SLIs, shorts, Highlight Net and the bond
+checks: the net tracer. Wire-bond jumpers join copper, a pin is on the
+copper the tracer puts it on (never on copper that merely lies near it),
+shorts say where the nets meet, and a die bond knocked off its pad is a
+fault."""
+import os
+import sys
+import types
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import pytest
+
+pytest.importorskip("shapely")
+
+from hlayout.core.shapes import Path
+from hlayout.io.techfile import load_route_rules, save_bond_rules, save_route_rules
+from hlayout.scripting import Session
+
+
+def _board():
+    """12 x 10 mm, two conductors (3, 5), bond layer 59, die pads on 58,
+    a die U1 with pads 1 and 2 at (5000, 5000) / (5260, 5000)."""
+    s = Session.new("CONN")
+    rr = load_route_rules(s.library)
+    rr.update(layer_a=3, layer_b=5, boundary_layer=57)
+    save_route_rules(s.library, rr)
+    save_bond_rules(s.library, {"layer": 59, "width": 25, "pad": 75, "min_length": 300,
+                                "max_length": 4000, "die_pad_layers": [58]})
+    die = s.library.new_cell("DIE")
+    die.add_rectangle(58, -50, -50, 50, 50, pin="1")
+    die.add_rectangle(58, 210, -50, 310, 50, pin="2")
+    s.new_cell("TOP")
+    s.rect(57, 0, 0, 12000, 10000)
+    s.sref("DIE", (5000, 5000))
+    s.cell.srefs[-1].label = "U1"
+    return s
+
+
+def test_a_jumper_bond_joins_the_copper_at_its_ends():
+    s = _board()
+    s.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s.rect(3, 11100, 4700, 11700, 5300, pin="A2")
+    s.set_net_names({"IO.A1": "A", "IO.A2": "A"})
+    s.path(3, [(600, 5000), (3000, 5000)], 300)
+    s.path(3, [(9000, 5000), (11400, 5000)], 300)
+    s.path(59, [(3000, 5000), (9000, 5000)], 25)          # the jumper
+    tr = s.net_tracer(cell_name="TOP")
+    assert "IO.A2" in tr.trace_point(600, 5000).pins
+    d = s.sli(cell_name="TOP")
+    assert not [n for n in d["nets"] if n["net"] == "A"]  # routed: no SLI
+
+
+def test_a_jumper_between_two_nets_is_a_short_and_says_where():
+    s = _board()
+    s.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s.rect(3, 11100, 4700, 11700, 5300, pin="B1")
+    s.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    s.path(3, [(600, 5000), (3000, 5000)], 300)
+    s.path(3, [(9000, 5000), (11400, 5000)], 300)
+    s.path(59, [(3000, 5000), (9000, 5000)], 25)
+    sh = s.find_shorts(cell_name="TOP")
+    assert [x["nets"] for x in sh] == [["A", "B"]]
+    assert any(w["how"] == "jumper" for w in sh[0]["where"])
+
+
+def test_a_short_says_where_two_tracks_touch():
+    s = _board()
+    s.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s.rect(3, 5700, 8700, 6300, 9300, pin="B1")
+    s.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    s.path(3, [(600, 5000), (8000, 5000)], 300)
+    s.path(3, [(6000, 9000), (6000, 5000)], 300)          # ends on A's track
+    sh = s.find_shorts(cell_name="TOP")
+    assert len(sh) == 1
+    assert any(abs(x - 6000) <= 200 and abs(y - 5000) <= 200 for x, y in sh[0]["at"])
+
+
+def test_a_bond_landing_beside_a_track_keeps_its_sli():
+    """The bond lands 40 um off the end of its net's track, on bare board:
+    it connects nothing, so the SLI stays (it used to vanish -- a landing
+    within 50 um of copper counted as on it)."""
+    s = _board()
+    s.rect(3, 300, 6700, 900, 7300, pin="A1")
+    s.set_net_names({"IO.A1": "A", "U1.1": "A"})
+    s.path(3, [(600, 7000), (3000, 7000)], 300, cap="flush")
+    s.path(59, [(5000, 5000), (3040, 7000)], 25)
+    d = s.sli(cell_name="TOP")
+    assert [n for n in d["nets"] if n["net"] == "A"]
+    s.cell.add_circle(3, (3040, 7000), 75, segments=32)    # a finger: now it lands
+    d = s.sli(cell_name="TOP")
+    assert not [n for n in d["nets"] if n["net"] == "A"]
+
+
+def test_a_die_bond_knocked_off_its_pad_is_a_fault():
+    from hlayout.scripting.fanout import bond_faults
+    s = _board()
+    s.cell.add_circle(3, (3000, 7000), 75, segments=32)
+    s.path(59, [(4800, 5100), (2800, 7100)], 25)          # whole bond moved (-200, +100)
+    f = bond_faults(s, "TOP")
+    assert [(x["die"], x["pin"]) for x in f] == [("U1", "1")]
+    assert "off" in f[0]["why"]
+
+
+def _app_with_die_bond():
+    tk = pytest.importorskip("tkinter")
+    from hlayout.gui.app import App
+    try:
+        app = App(_board().library)
+    except tk.TclError as e:
+        pytest.skip(f"no display available: {e}")
+    s = app.session
+    s.use_cell("TOP") if hasattr(s, "use_cell") else None
+    app.canvas.cell_name = "TOP"
+    s.current_cell_name = "TOP"
+    s.cell.add_circle(3, (3000, 7000), 75, segments=32)          # its finger
+    s.wire_bond([(5000, 5000), (3000, 7000)], cell_name="TOP")
+    app.update()
+    app.canvas.fit_view()
+    app.update()
+    app.mode_var.set("select")
+    app._on_mode_change()
+    return app, s
+
+
+def _bond(s):
+    return [sh for sh in s.cell.shapes if isinstance(sh, Path) and sh.layer == 59][0]
+
+
+def test_arrow_on_a_die_bond_wire_moves_its_substrate_end_never_the_die_end():
+    app, s = _app_with_die_bond()
+    try:
+        b = _bond(s)
+        app.canvas.selected = ("shape", b)
+        app.canvas.nudge_selected(-200, 100)
+        pts = sorted(tuple(p) for p in _bond(s).points)
+        assert (5000, 5000) in pts                       # still on its die pad
+        assert (2800, 7100) in pts                       # the substrate end moved...
+        from hlayout.scripting.fanout import bond_faults
+        assert bond_faults(s, "TOP") == []               # ...with its finger
+    finally:
+        app.destroy()
+
+
+def test_a_group_move_never_pulls_a_bond_off_its_die():
+    """A window selection holding a bond wire and its finger but not the
+    die: the finger moves and takes the bond's end; the die end stays."""
+    app, s = _app_with_die_bond()
+    try:
+        b = _bond(s)
+        fing = [sh for sh in s.cell.shapes if sh.layer == 3][0]
+        discs = [sh for sh in s.cell.shapes if sh.layer == 59 and sh is not b]
+        app.canvas.selected = None
+        app.canvas.selected_multi = [("shape", b), ("shape", fing)] + [("shape", d) for d in discs]
+        app.canvas.nudge_selected(0, 300)
+        pts = sorted(tuple(p) for p in _bond(s).points)
+        assert (5000, 5000) in pts and (3000, 7300) in pts
+    finally:
+        app.destroy()
