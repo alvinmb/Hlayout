@@ -104,6 +104,15 @@ class HybridCommandsMixin:
         Session.move_wire_bond()."""
         self.canvas.start_move_bond()
 
+    def _reset_sli_ends(self):
+        """Edit > Reset SLI Ends: forget the SLI ends moved by hand (Move SLI
+        End) in this cell -- every SLI goes back to the nearest points."""
+        n = self.session.clear_sli_ends(cell_name=self.canvas.cell_name)
+        self.canvas.recalc_sli()
+        self.refresh_all()
+        self.status.set(f"Reset SLI Ends: {n} end(s) back to the nearest points"
+                        if n else "Reset SLI Ends: no SLI end had been moved")
+
     def _delete_wire_bond_tool(self):
         """Edit > Delete Wire Bond: click on (or near) a bond wire to
         remove it -- connector and both end discs. Stays armed; Esc

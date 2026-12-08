@@ -1031,6 +1031,13 @@ class App(
                     f"via at {centre} removed (layers {', '.join(map(str, layers))}) "
                     f"-- click another, or Esc to stop"
                 )
+            elif mode == "move_sli":
+                grab, to = points
+                r = self.session.move_sli_end(grab, to, tol=12.0 / max(self.canvas.scale, 1e-9))
+                self.canvas.recalc_sli()
+                self.status.set(f"{r['net']}: SLI end moved to ({r['to'][0] / 1000:.2f}, "
+                                f"{r['to'][1] / 1000:.2f}) mm -- Interactive Route starts there; "
+                                "move another, or Esc to stop")
             elif mode == "move_bond":
                 near, to = points
                 fixed, moved = self.session.move_wire_bond(near, to)
@@ -1093,6 +1100,7 @@ class App(
                 return
             title = {"del_bond": "Delete Wire Bond",
                      "move_bond": "Move Wire Bond",
+                     "move_sli": "Move SLI End",
                      "del_via": "Delete Via",
                      "ripup": "Rip Up and Reroute",
                      "xover2": "2nd Conductor Crossover",

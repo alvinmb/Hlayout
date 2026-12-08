@@ -987,6 +987,11 @@ def sli(session, cell_name=None, nets=None, unrouted_only=True):
                 pts.setdefault(net, []).append(p_)
                 keys.setdefault(net, []).append(key)
     tracer = _routed_tracer(session, cell, name) if unrouted_only else None
+    try:
+        from .sli_anchor import anchors as _anchors
+        anc = _anchors(session, name)
+    except Exception:
+        anc = {}
     out, total, complete = [], 0.0, 0
     for net, p in pts.items():
         if nets and net not in nets:
@@ -997,7 +1002,7 @@ def sli(session, cell_name=None, nets=None, unrouted_only=True):
             length, edges = mst(p)
             segs = [(p[a][0], p[a][1], p[b][0], p[b][1]) for a, b in edges]
         else:
-            length, segs = _unrouted_tree(tracer, p, keys.get(net))
+            length, segs = _unrouted_tree(tracer, p, keys.get(net), anc.get(net))
             if not segs:
                 complete += 1
                 continue
@@ -1022,7 +1027,7 @@ def _routed_tracer(session, cell, name):
         return None
 
 
-def _unrouted_tree(tracer, pts, keys=None):
+def _unrouted_tree(tracer, pts, keys=None, anchors=None):
     """(length, segments) of the minimum tree joining the copper islands
     ``pts`` sit on: points on the same routed copper are one island, and
     each pair of islands is joined between the nearest points of their
@@ -1035,7 +1040,11 @@ def _unrouted_tree(tracer, pts, keys=None):
     tracer has on no copper (a die pad with no bond, a bond landing on
     bare board) is a point of its own; it is never joined to copper that
     merely lies under or beside it (a die pad over its own attach pad, a
-    landing 0.05 mm off a track), which made SLIs vanish."""
+    landing 0.05 mm off a track), which made SLIs vanish.
+
+    ``anchors`` [(x, y)]: points chosen by hand (Edit > Move SLI End): an
+    island with one on it is joined from there, not from its nearest
+    point."""
     from shapely.geometry import Point
     from shapely.ops import nearest_points, unary_union
     groups, alone = {}, []
@@ -1063,12 +1072,27 @@ def _unrouted_tree(tracer, pts, keys=None):
     n = len(isl)
     if n < 2:
         return 0.0, []
+    anc = {}
+    for ax, ay in anchors or ():
+        pa = Point(ax, ay)
+        for i in range(len(isl)):
+            if i not in anc and isl[i].distance(pa) <= 1.0:
+                anc[i] = pa
+                break
     cache = {}
 
     def link(i, j):
         lo, hi = min(i, j), max(i, j)
         if (lo, hi) not in cache:
-            a, b = nearest_points(isl[lo], isl[hi])
+            A, B = anc.get(lo), anc.get(hi)
+            if A is not None and B is not None:
+                a, b = A, B
+            elif A is not None:
+                a, b = A, nearest_points(A, isl[hi])[1]
+            elif B is not None:
+                a, b = nearest_points(isl[lo], B)[0], B
+            else:
+                a, b = nearest_points(isl[lo], isl[hi])
             cache[(lo, hi)] = (a.distance(b), (a.x, a.y), (b.x, b.y))
         d, pa, pb = cache[(lo, hi)]
         return (d, pa, pb) if i == lo else (d, pb, pa)

@@ -642,6 +642,7 @@ class LayoutCanvas(tk.Canvas):
                        "on its net is highlighted (layers connect only through via "
                        "windows). Click another to switch; Esc stops"),
             "move_bond": self._move_bond_hint(),
+            "move_sli": self._move_sli_hint(),
             "move_finger": self._move_finger_hint(),
             "resize_res": self._resize_res_hint(),
             "auto_route": self._auto_route_hint(),
@@ -844,7 +845,7 @@ class LayoutCanvas(tk.Canvas):
             self.redraw()
             self.on_mode_status(self._mode_hint())
             self.on_draw_mode_changed("select")
-        if self.draw_mode in ("del_bond", "del_via", "hilite", "move_bond",
+        if self.draw_mode in ("del_bond", "del_via", "hilite", "move_bond", "move_sli",
                               "move_finger", "resize_res", "del_xover") or (
                 self.draw_mode in ("xover2", "xbond") and not self._pending_points):
             # Esc stops the guided Delete/Move Wire Bond tools and returns
@@ -978,6 +979,19 @@ class LayoutCanvas(tk.Canvas):
         """Edit > Delete Via: one click on a via removes it via
         on_commit("del_via", ...). Stays armed; Esc exits to Select."""
         self.set_mode("del_via")
+
+    def start_move_sli(self):
+        """Edit > Move SLI End: click the end of an SLI, then where on the
+        same copper it should start (on_commit("move_sli", ...)). Stays
+        armed; Esc exits to Select."""
+        self.set_mode("move_sli")
+
+    def _move_sli_hint(self):
+        if self._pending_points:
+            return ("Move SLI End: click where on the same copper (track, pad, finger) "
+                    "the SLI should start; Esc cancels")
+        return ("Move SLI End: click the end of an SLI to move it -- Interactive Route "
+                "then starts the route there; Esc stops")
 
     def start_move_bond(self):
         """Edit > Move Wire Bond: click the bond wire to move, then click
@@ -1644,6 +1658,23 @@ class LayoutCanvas(tk.Canvas):
             if self.on_commit:
                 self.on_commit("del_via", self.current_layer, [pt], {})
             self.on_mode_status(self._del_via_hint())
+        elif self.draw_mode == "move_sli":
+            if not self._pending_points:
+                end = self._sli_end_near(pt)
+                if end is None:
+                    self.on_mode_status("Move SLI End: no SLI end there -- click on the end "
+                                        "of an SLI")
+                    return
+                self._pending_points.append(end)
+                self._update_preview(*pt)
+                self.on_mode_status(self._move_sli_hint())
+            else:
+                grab = self._pending_points[0]
+                self._pending_points = []
+                self.delete("preview")
+                if self.on_commit:
+                    self.on_commit("move_sli", self.current_layer, [grab, pt], {})
+                self.on_mode_status(self._move_sli_hint())
         elif self.draw_mode == "move_bond":
             self._pending_points.append(pt)
             if len(self._pending_points) == 2:
@@ -3109,6 +3140,25 @@ class LayoutCanvas(tk.Canvas):
     #: real diameter -- display only
     WIRE_DRAW_FACTOR = 2.0
 
+    def _sli_end_near(self, pt, px: float = 10.0):
+        """The SLI end (x, y) within ``px`` screen pixels of ``pt``, or None."""
+        data = self.sli_last
+        if data is None and self.sli_provider is not None:
+            try:
+                data = self.sli_provider()          # SLIs hidden: work them out anyway
+            except Exception:
+                data = None
+        data = data or {}
+        tol = px / max(self.scale, 1e-9)
+        best = None
+        for n in data.get("nets") or []:
+            for x0, y0, x1, y1 in n.get("segments") or []:
+                for e in ((x0, y0), (x1, y1)):
+                    d = math.hypot(e[0] - pt[0], e[1] - pt[1])
+                    if d <= tol and (best is None or d < best[0]):
+                        best = (d, (e[0], e[1]))
+        return None if best is None else best[1]
+
     def _wire_px(self) -> float:
         """On-screen width of a bond wire (WIRE_DRAW_FACTOR x the Wire
         Bonds tab's wire width, at least 2 px): SLIs are drawn as thick."""
@@ -3363,6 +3413,11 @@ class LayoutCanvas(tk.Canvas):
         elif self.draw_mode == "move_bond" and len(self._pending_points) == 1:
             self._draw_move_bond_overlay(self._pending_points[0], mouse_x, mouse_y,
                                           tag="preview")
+        elif self.draw_mode == "move_sli" and len(self._pending_points) == 1:
+            a, b = self.to_px(*self._pending_points[0]), self.to_px(mouse_x, mouse_y)
+            self.create_line(*a, *b, fill="#ffe14d", width=2, dash=(5, 3), tags="preview")
+            self.create_oval(b[0] - 5, b[1] - 5, b[0] + 5, b[1] + 5, outline="#ffe14d",
+                             width=2, tags="preview")
         elif self.draw_mode == "move_finger" and len(self._pending_points) == 1:
             self._draw_move_finger_overlay(self._pending_points[0], mouse_x, mouse_y)
         elif self.draw_mode == "resize_res" and len(self._pending_points) == 1:

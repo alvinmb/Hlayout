@@ -539,6 +539,16 @@ def _route_sli(session, name, s, mode, on_line=None, cancel=None, time_budget=20
         ea, eb = ends or (s["a"], s["b"])
         design["routing"]["only"] = {"net": s["net"], "a": [ea[0] - ox, ea[1] - oy],
                                      "b": [eb[0] - ox, eb[1] - oy]}
+        # an SLI end chosen by hand (Edit > Move SLI End): the route starts
+        # / ends exactly there
+        try:
+            from .sli_anchor import anchors as _anchors
+            anc = _anchors(session, name).get(s["net"]) or []
+        except Exception:
+            anc = []
+        for key, e in (("anchor_a", ea), ("anchor_b", eb)):
+            if any(abs(e[0] - x) <= 2 and abs(e[1] - y) <= 2 for x, y in anc):
+                design["routing"]["only"][key] = [e[0] - ox, e[1] - oy]
         w_ = float(width) if width else float(design["routing"].get("netWidths", {}).get(
             s["net"], design["rules"]["conductor"]["minLineUm"]))
         if width:

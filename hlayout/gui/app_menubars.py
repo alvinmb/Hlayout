@@ -221,6 +221,8 @@ class MenuBarsMixin:
                           command=self._start_iroute)
         editm.add_command(label="Rip Up One Connection", command=self._rip_up_one_tool)
         editm.add_command(label="Move Wire Bond", command=self._move_wire_bond_tool)
+        editm.add_command(label="Move SLI End", command=lambda: self.canvas.start_move_sli())
+        editm.add_command(label="Reset SLI Ends", command=self._reset_sli_ends)
         editm.add_command(label="Delete Wire Bond", command=self._delete_wire_bond_tool)
         editm.add_command(label="Delete Via", command=self._delete_via_tool)
         editm.add_command(label="Delete Crossover / Jumper",

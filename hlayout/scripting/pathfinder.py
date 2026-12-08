@@ -626,6 +626,11 @@ def route(design: dict, cell: float = 100.0, iterations: int = 60,
         tree_terms = groups.pop(0)
         tree = [(tl(t), k_) for t in tree_terms for k_ in G.idxs(*t.centre)]
         cells = list(tree) + sorted(fx_of[id(tree_terms)])
+        only = rt_.get("only") or {}
+        anchored = n == only_net and len(groups) == 1
+        if anchored and only.get("anchor_a"):
+            # an SLI end chosen by hand: the route starts exactly there
+            cells = [(0, k_) for k_ in G.idxs(*only["anchor_a"])]
         conns, fail = [], []
         while groups:
             starts = [t.centre for t in tree_terms]
@@ -633,6 +638,8 @@ def route(design: dict, cell: float = 100.0, iterations: int = 60,
                                            for s in starts for t in gr))
             gr = groups.pop(0)
             targets = {(tl(t), k_) for t in gr for k_ in G.idxs(*t.centre)} | fx_of[id(gr)]
+            if anchored and only.get("anchor_b"):
+                targets = {(0, k_) for k_ in G.idxs(*only["anchor_b"])}
             srcs = [c_ for c_ in cells if c_[0] == 0 or full]
             path = astar(n, srcs, targets, c[0], c[1], vc)
             if path is None:

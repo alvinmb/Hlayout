@@ -9,6 +9,20 @@ from . import iroute as _ir
 
 
 class IRouteMixin:
+    def move_sli_end(self, at, to, cell_name: Optional[str] = None, tol: float = 100.0) -> dict:
+        """Edit > Move SLI End: the end of the SLI nearest ``at`` moves to
+        ``to`` -- another point on the same copper (track, pad, finger
+        group). The SLI is drawn from there and Interactive Route starts
+        the route there. One undo step. See hlayout.scripting.sli_anchor."""
+        from .sli_anchor import move_end
+        return move_end(self, at, to, cell_name=cell_name, tol=tol)
+
+    def clear_sli_ends(self, cell_name: Optional[str] = None, net: Optional[str] = None) -> int:
+        """Forget SLI ends chosen by hand (one net's, or all in the cell):
+        the SLIs go back to the nearest points. One undo step."""
+        from .sli_anchor import clear
+        return clear(self, cell_name=cell_name, net=net)
+
     def iroute_slis(self, cell_name: Optional[str] = None, net: Optional[str] = None) -> list:
         """Every unrouted SLI, shortest first: [{"net", "a", "b", "length"}]
         (world DBU)."""
