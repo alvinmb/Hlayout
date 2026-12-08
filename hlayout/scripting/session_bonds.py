@@ -28,6 +28,14 @@ def _point_seg_dist(p, a, b) -> float:
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
+def _stacked_msg(pt, other, pad) -> str:
+    d = math.hypot(other[0] - pt[0], other[1] - pt[1])
+    return (f"a bond would land {d / 1000:.3f} mm from another bond's end at "
+            f"({other[0] / 1000:.3f}, {other[1] / 1000:.3f}) mm -- two bonds can't land on "
+            f"top of each other; each needs its own place on the copper, at least the "
+            f"{float(pad) / 1000:.2f} mm ball apart (Wire Bonds tab)")
+
+
 def _shift_shape(sh, dx, dy) -> None:
     """Move a Polygon / Rectangle / Path by (dx, dy) in place."""
     sh.points = [(px + dx, py + dy) for px, py in sh.points]
@@ -151,6 +159,10 @@ class BondsMixin:
             )
 
         cell = self.library.get_cell(name)
+        for e in pts:
+            hit = self._stacked_on(cell, e, float(p))
+            if hit is not None:
+                raise LayoutError(_stacked_msg(e, hit, p))
         for a, b in self._existing_bond_segments(cell, r_layer):
             if _segments_cross((x1, y1), (x2, y2), a, b):
                 raise LayoutError(
@@ -290,6 +302,9 @@ class BondsMixin:
             )
 
         cell = self.library.get_cell(name)
+        hit = self._stacked_on(cell, new_end, float(rules["pad"]), exclude=path)
+        if hit is not None:
+            raise LayoutError(_stacked_msg(new_end, hit, rules["pad"]))
         for a, b in self._existing_bond_segments(cell, r_layer, exclude=path):
             if _segments_cross(fixed, new_end, a, b):
                 raise LayoutError(
@@ -340,6 +355,39 @@ class BondsMixin:
                         "net's copper")
         self._notify()
         return fixed, new_end
+
+    # --- two bonds on one spot ------------------------------------------
+    def _stacked_on(self, cell, pt, pad: float, exclude=None):
+        """Another bond's substrate end within ``pad`` (the bond's ball
+        diameter) of ``pt`` -- two bonds would land on top of each other --
+        as (x, y), or None. Ends on a die pad don't count (that is the die
+        side), nor does ``pt`` itself on a die pad."""
+        from ..core.shapes import Path as _P
+        try:
+            from .fanout import _xf, die_pads
+            br = load_bond_rules(self.library)
+            pl = [int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0]
+            dps = []
+            for r in cell.srefs:
+                if r.label and pl:
+                    f = _xf(r)
+                    dps += [f(v) for v in die_pads(self.library, r.cell_name, pl).values()]
+        except Exception:
+            dps = []
+
+        def on_die(q):
+            return any(abs(q[0] - w[0]) <= 2 and abs(q[1] - w[1]) <= 2 for w in dps)
+        if on_die(pt):
+            return None
+        wl = set(self._wire_layers()) if hasattr(self, "_wire_layers") else set()
+        for sh in cell.shapes:
+            if sh is exclude or not (isinstance(sh, _P) and sh.layer in wl and len(sh.points) == 2):
+                continue
+            for q in sh.points:
+                q = tuple(q)
+                if not on_die(q) and math.hypot(q[0] - pt[0], q[1] - pt[1]) < pad:
+                    return q
+        return None
 
     # --- bond fingers under bond ends -----------------------------------
     def _fingers_at(self, cell, pt, r_layer):

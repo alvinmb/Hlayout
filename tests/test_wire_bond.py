@@ -117,12 +117,38 @@ def test_wire_bonds_may_not_cross():
         s.wire_bond([(1000, -400), (1000, 500)])
 
 
-def test_parallel_and_endpoint_sharing_bonds_are_allowed():
+def test_parallel_bonds_are_allowed_but_two_never_land_on_one_spot():
+    """Two bonds can't land on top of each other on the substrate -- each
+    needs its own place on the copper, at least a ball (the Wire Bonds
+    tab's pad) apart."""
     s = _design()
     s.wire_bond([(50, 50), (2050, 50)])
     s.wire_bond([(50, 300), (2050, 300)])          # parallel, clear
-    s.wire_bond([(50, 50), (50, 900)])             # shares an endpoint pad
+    with pytest.raises(LayoutError, match="on top of each other"):
+        s.wire_bond([(50, 50), (50, 900)])         # the same spot as the first
+    with pytest.raises(LayoutError, match="on top of each other"):
+        s.wire_bond([(90, 60), (90, -800)])        # 0.04 mm off it: still on it
+    s.wire_bond([(160, 50), (160, -800)])          # a ball's width away: fine
     assert len(_bonds(s)) == 3
+
+
+def test_two_bonds_stacked_on_one_spot_are_a_fault():
+    from hlayout.scripting.fanout import bond_faults
+    from hlayout.core.shapes import Path as P
+    s = _design()
+    die = s.library.new_cell("D")
+    die.add_rectangle(58, -50, -50, 50, 50, pin="1")
+    die.add_rectangle(58, 210, -50, 310, 50, pin="2")
+    s.use_cell("TOP")
+    s.sref("D", (3000, 3000))
+    s.cell.srefs[-1].label = "U1"
+    save_bond_rules(s.library, {"layer": BOND, "width": 30, "pad": 100, "min_length": 200,
+                                "max_length": 4000, "die_pad_layers": [58]})
+    s.rect(3, 900, 900, 1100, 1100)
+    s.cell.shapes.append(P(BOND, [(3000, 3000), (1000, 1000)], 30))
+    s.cell.shapes.append(P(BOND, [(3260, 3000), (1009, 1006)], 30))   # 0.01 mm off the first
+    f = bond_faults(s, "TOP")
+    assert {(x["die"], x["pin"]) for x in f if "on top of" in x["why"]} == {("U1", "1"), ("U1", "2")}
 
 
 def test_wire_bond_is_one_undo_step():

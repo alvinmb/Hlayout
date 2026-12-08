@@ -617,6 +617,34 @@ def bond_faults(session, cell_name: str, tol: float = 2.0) -> list:
                     return True
         return False
     out = []
+    # two bonds landing on top of each other (substrate ends closer than the
+    # ball): each needs its own place on the copper
+    ball = float(br.get("pad") or 0.0)
+    subs = []                                     # (end, die, pin) of every substrate end
+    for sh in cell.shapes:
+        if isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2:
+            a, b = tuple(sh.points[0]), tuple(sh.points[1])
+            oa, ob = owner(a), owner(b)
+            if oa and not ob:
+                subs.append((b, oa, a))
+            elif ob and not oa:
+                subs.append((a, ob, b))
+            elif not oa and not ob:
+                subs += [(a, None, None), (b, None, None)]
+    stacked = set()
+    for i in range(len(subs)):
+        for j in range(i + 1, len(subs)):
+            (p, oi, di), (q, oj, dj) = subs[i], subs[j]
+            if ball > 0 and math.hypot(p[0] - q[0], p[1] - q[1]) < ball:
+                for (e, o, d), other in (((p, oi, di), oj), ((q, oj, dj), oi)):
+                    if o and o not in stacked:
+                        stacked.add(o)
+                        who = f"{other[0]}.{other[1]}" if other else "a jumper"
+                        out.append({"die": o[0], "pin": o[1], "end": e,
+                                    "length": round(math.hypot(e[0] - d[0], e[1] - d[1])),
+                                    "why": f"lands on top of {who}'s bond "
+                                           f"({math.hypot(p[0] - q[0], p[1] - q[1]) / 1000:.3f} mm "
+                                           "apart) -- each bond needs its own place on the copper"})
     for sh in cell.shapes:
         if not (isinstance(sh, Path) and sh.layer == blay and len(sh.points) == 2):
             continue
