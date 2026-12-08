@@ -176,3 +176,18 @@ def test_a_track_that_doubles_back_grows_no_spike():
     sq = shape_to_shapely(P(3, [(0, 0), (1000, 0), (1000, 1000)], 300))
     assert abs(sq.bounds[1] + 150) < 1 and abs(sq.bounds[2] - 1150) < 1
     assert not sq.contains(__import__('shapely.geometry', fromlist=['Point']).Point(1140, -140))  # round outside corner
+
+
+def test_a_short_points_at_the_small_clip_not_somewhere_along_the_track():
+    """Net A's track runs a long way and just clips net B's pad at its end:
+    the short is reported at the clip first (smallest contact that alone
+    joins the nets), not where the two nets' growth happens to meet."""
+    s = _board()
+    s.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s.rect(3, 6140, 4700, 6700, 5300, pin="B1")
+    s.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    s.path(3, [(600, 5000), (600, 8000), (6000, 8000), (6000, 5000)], 300, cap="round")
+    sh = s.find_shorts(cell_name="TOP")
+    assert len(sh) == 1
+    x, y = sh[0]["at"][0]
+    assert 6100 <= x <= 6200 and 4800 <= y <= 5200

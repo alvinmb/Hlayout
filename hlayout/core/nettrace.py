@@ -192,15 +192,21 @@ class NetTracer:
             ov = ov.intersection(self._windows)
         return ov
 
-    def meeting_points(self, pins_by_net: Dict[str, List[str]], limit: int = 12) -> list:
-        """Where the copper of different nets meets inside one shorted
+    def meeting_points(self, pins_by_net: Dict[str, List[str]], limit: int = 6) -> list:
+        """Where the copper of different nets is joined inside one shorted
         group: [{"at": (x, y), "nets": [a, b], "how": "touch" | "via" |
-        "pin" | "jumper"}]. Each net grows out from its own pads, shape by
-        shape (the drawn shapes, before they were merged into one piece);
-        where two nets' growth meets is a place they are joined -- two
-        tracks touching, a contact through the dielectric, a bond landing
-        on another net's track."""
-        from collections import deque
+        "pin" | "jumper", "area": um^2}], most likely first.
+
+        Works on the drawn shapes (before they were merged into pieces):
+        every contact between two shapes -- touching on one conductor, a
+        contact through the dielectric, a pad on a shape, a jumper -- is an
+        edge. An edge whose removal alone separates the nets' pads is where
+        they are joined; of those, the smallest contact comes first (a
+        track end clipping a pad corner, not a whole via). With no single
+        such edge (the nets meet in more than one place) each net is grown
+        from its own pads and the places they meet are reported."""
+        from shapely.geometry import Point as _P
+        from shapely.ops import unary_union
         from shapely.strtree import STRtree
         nodes = {self.pin_node[p] for ps in pins_by_net.values() for p in ps
                  if p in self.pin_node}
@@ -208,7 +214,6 @@ class NetTracer:
         keep = [self._geoms[k] for k in range(len(self.nodes)) if self.dsu.find(k) in roots]
         if not keep:
             return []
-        from shapely.ops import unary_union
         zone = unary_union(keep).buffer(1.0)
         pieces = []                                          # (layer, geom)
         for lay, gs in self._raw.items():
@@ -220,64 +225,109 @@ class NetTracer:
 
         def q(g):
             return [int(k) for k in tree.query(g)]
-        lab, seeds_multi, dq = {}, [], deque()
+        n = len(pieces)
+        edges = []                                           # (i, j, how, where)
+        for i in range(n):
+            gi, li = geoms[i], pieces[i][0]
+            for k in q(gi):
+                if k <= i:
+                    continue
+                if pieces[k][0] == li:
+                    if gi.intersects(geoms[k]):
+                        edges.append((i, k, "touch", gi.intersection(geoms[k])))
+                else:
+                    ov = self._contact(gi, geoms[k])
+                    if not ov.is_empty and ov.area >= MIN_CONTACT_AREA:
+                        edges.append((i, k, "via", ov))
+        for (ax, ay), (bx, by) in self._links:
+            ka = [k for k in q(_P(ax, ay).buffer(2.0)) if geoms[k].distance(_P(ax, ay)) <= 2.0]
+            kb = [k for k in q(_P(bx, by).buffer(2.0)) if geoms[k].distance(_P(bx, by)) <= 2.0]
+            for i in ka:
+                for j in kb:
+                    edges.append((i, j, "jumper", _P((ax + bx) / 2.0, (ay + by) / 2.0)))
+        # pads: a node per pin, joined to the shapes under it
+        net_of = {}
         for net, ps in pins_by_net.items():
             for p in ps:
                 pg = self._pin_geom.get(p)
                 if pg is None:
                     continue
                 lay, g = pg
-                for k in q(g):
-                    if pieces[k][0] == lay and geoms[k].intersects(g):
-                        if k in lab and lab[k] != net:
-                            c = geoms[k].intersection(g).representative_point()
-                            seeds_multi.append({"at": (round(c.x), round(c.y)),
-                                                "nets": sorted({lab[k], net}), "how": "pin"})
-                        elif k not in lab:
-                            lab[k] = net
-                            dq.append(k)
-        link_pairs = []
-        for (ax, ay), (bx, by) in self._links:
-            from shapely.geometry import Point as _P
-            ka = [k for k in q(_P(ax, ay).buffer(2.0)) if geoms[k].distance(_P(ax, ay)) <= 2.0]
-            kb = [k for k in q(_P(bx, by).buffer(2.0)) if geoms[k].distance(_P(bx, by)) <= 2.0]
-            for i in ka:
-                for j in kb:
-                    link_pairs.append((i, j, ((ax + bx) / 2.0, (ay + by) / 2.0)))
-        jl = {}
-        for i, j, m in link_pairs:
-            jl.setdefault(i, []).append((j, m))
-            jl.setdefault(j, []).append((i, m))
-        out = list(seeds_multi)
-        seen = {o["at"] for o in out}
+                pid = n + len(net_of)
+                net_of[pid] = net
+                # the pad is the shape it is drawn as (the one that covers it
+                # most): a track crossing its corner is a contact of its own
+                hits = [(geoms[k].intersection(g).area, k) for k in q(g)
+                        if pieces[k][0] == lay and geoms[k].intersects(g)]
+                if hits:
+                    if g.area <= 13.0:
+                        # a bond landing: on the smallest shape under it (its
+                        # finger, not the track the finger sits on)
+                        k = min(hits, key=lambda h: geoms[h[1]].area)[1]
+                    else:
+                        k = max(hits)[1]
+                    edges.append((pid, k, "pin", geoms[k].intersection(g)))
+        total = n + len(net_of)
+
+        def joined(skip):
+            par = list(range(total))
+
+            def f(a):
+                while par[a] != a:
+                    par[a] = par[par[a]]
+                    a = par[a]
+                return a
+            for e, (i, j, _h, _w) in enumerate(edges):
+                if e != skip:
+                    par[f(i)] = f(j)
+            by = {}
+            for pid, net in net_of.items():
+                by.setdefault(f(pid), set()).add(net)
+            return any(len(v) > 1 for v in by.values())
+
+        out = []
+        if len(edges) <= 3000 and joined(-1):
+            cuts = []
+            for e, (i, j, how, where) in enumerate(edges):
+                if not joined(e):
+                    area = where.area if hasattr(where, "area") else 0.0
+                    c = where.representative_point() if not where.is_empty else geoms[min(i, j)].centroid
+                    cuts.append((area, how, (round(c.x), round(c.y))))
+            if cuts:
+                nets = sorted(pins_by_net)
+                seen = set()
+                for area, how, xy in sorted(cuts, key=lambda t: t[0]):
+                    if xy in seen:
+                        continue
+                    seen.add(xy)
+                    out.append({"at": xy, "nets": nets, "how": how, "area": round(area)})
+                    if len(out) >= limit:
+                        break
+                return out
+        # more than one join: grow each net from its pads, report where they meet
+        from collections import deque
+        adj = {}
+        for i, j, how, where in edges:
+            adj.setdefault(i, []).append((j, how, where))
+            adj.setdefault(j, []).append((i, how, where))
+        lab, dq = {}, deque()
+        for pid, net in net_of.items():
+            lab[pid] = net
+            dq.append(pid)
+        seen = set()
         while dq and len(out) < limit:
             i = dq.popleft()
-            gi, li = geoms[i], pieces[i][0]
-            nbrs = []
-            for k in q(gi):
-                if k == i:
-                    continue
-                lk = pieces[k][0]
-                if lk == li:
-                    if gi.intersects(geoms[k]):
-                        nbrs.append((k, "touch", gi.intersection(geoms[k])))
-                else:
-                    ov = self._contact(gi, geoms[k])
-                    if not ov.is_empty and ov.area >= MIN_CONTACT_AREA:
-                        nbrs.append((k, "via", ov))
-            for k, m in jl.get(i, []):
-                from shapely.geometry import Point as _P
-                nbrs.append((k, "jumper", _P(*m)))
-            for k, how, where in nbrs:
+            for k, how, where in adj.get(i, ()):
                 if k not in lab:
                     lab[k] = lab[i]
                     dq.append(k)
                 elif lab[k] != lab[i]:
-                    c = where.representative_point() if not where.is_empty else gi.centroid
+                    c = where.representative_point() if not where.is_empty else _P(0, 0)
                     xy = (round(c.x), round(c.y))
                     if xy not in seen:
                         seen.add(xy)
-                        out.append({"at": xy, "nets": sorted({lab[i], lab[k]}), "how": how})
+                        out.append({"at": xy, "nets": sorted({lab[i], lab[k]}), "how": how,
+                                    "area": round(getattr(where, "area", 0.0))})
         return out
 
     def pin_box(self, name):
