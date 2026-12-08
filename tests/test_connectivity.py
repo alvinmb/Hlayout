@@ -191,3 +191,32 @@ def test_a_short_points_at_the_small_clip_not_somewhere_along_the_track():
     assert len(sh) == 1
     x, y = sh[0]["at"][0]
     assert 6100 <= x <= 6200 and 4800 <= y <= 5200
+
+
+def test_an_edit_that_makes_a_short_is_reported_on_the_status_bar():
+    tk = pytest.importorskip("tkinter")
+    from hlayout.gui.app import App
+    s0 = _board()
+    s0.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s0.rect(3, 300, 6700, 900, 7300, pin="B1")
+    s0.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    s0.path(3, [(600, 5000), (4000, 5000)], 300)
+    s0.path(3, [(600, 7000), (4000, 7000)], 300)
+    try:
+        app = App(s0.library)
+    except tk.TclError as e:
+        pytest.skip(f"no display available: {e}")
+    try:
+        s = app.session
+        s.current_cell_name = "TOP"
+        app.canvas.cell_name = "TOP"
+        app.refresh_all()                                  # baseline: no shorts
+        s.path(3, [(3000, 5000), (3000, 7000)], 300)       # joins A and B
+        app.refresh_all()
+        msg = app.status.get()
+        assert msg.startswith("NEW SHORT") and "A + B" in msg and "Ctrl+Z" in msg
+        app.status.set("")
+        app.refresh_all()                                  # same short: not reported again
+        assert app.status.get() == ""
+    finally:
+        app.destroy()

@@ -1611,9 +1611,67 @@ class App(
             self.layer_panel.sync()
         self._update_properties_panel()
         self._watch_bonds()
+        self._watch_shorts()
 
     #: (die, pin) of every broken wire bond seen at the last refresh
     _bond_faults_seen = None
+    #: the sets of nets shorted together at the last refresh, and the
+    #: design fingerprint they were worked out for
+    _shorts_seen = None
+    _shorts_sig = None
+
+    def _watch_shorts(self):
+        """After every change: a short that has just appeared -- a drag, a
+        nudge, an edit or a tool put copper of two nets together -- is
+        reported on the status bar with where it is and Ctrl+Z to undo it,
+        and logged to shorts.log in the HLayout user folder. Editing stays
+        free (a short can be on the way to something), but never silent.
+        Shorts already there when the design was opened are not blamed on
+        an edit. Skipped when the design hasn't changed (the SLI
+        fingerprint)."""
+        try:
+            sig = self.canvas._sli_signature()
+        except Exception:
+            sig = None
+        if sig is not None and sig == self._shorts_sig:
+            return
+        self._shorts_sig = sig
+        try:
+            name = self.session.current_cell_name
+            shorts = self.session.find_shorts(cell_name=name) if name else []
+        except Exception:
+            return
+        keys = {frozenset(x["nets"]) for x in shorts}
+        prev = self._shorts_seen
+        self._shorts_seen = keys
+        if prev is None:
+            return
+        # new: nets joined that weren't before (a short that only shrank or
+        # stayed is not news)
+        new = [x for x in shorts if not any(frozenset(x["nets"]) <= p for p in prev)]
+        if not new:
+            return
+        x = new[0]
+        at = x.get("at") or []
+        where = (f" at ({at[0][0] / 1000:.2f}, {at[0][1] / 1000:.2f}) mm" if at else "")
+        how = ((x.get("where") or [{}])[0].get("how") or "") if x.get("where") else ""
+        how = {"touch": " (copper touching)", "via": " (a contact through the dielectric)",
+               "pin": " (on a pad / bond landing)", "jumper": " (a wire-bond jumper)"}.get(how, "")
+        try:
+            from ..userdir import user_dir
+            with open(os.path.join(user_dir(), "shorts.log"), "a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  "
+                         f"{getattr(self, 'current_path', None) or ''}  cell {name}  "
+                         f"{' + '.join(x['nets'])}{where}{how}\n")
+        except OSError:
+            pass
+        self.status.set(f"NEW SHORT after an edit: {' + '.join(x['nets'])}{where}{how}"
+                        + (f" (+{len(new) - 1} more)" if len(new) > 1 else "")
+                        + " -- Ctrl+Z undoes it")
+        try:
+            self.bell()
+        except Exception:
+            pass
 
     def _watch_bonds(self):
         """After every change: a wire bond that has just broken (its finger
