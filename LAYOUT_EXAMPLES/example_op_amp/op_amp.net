@@ -2,7 +2,7 @@
 	(version "E")
 	(design
 		(source "C:\\dev\\HLayout\\LAYOUT_EXAMPLES\\example_op_amp\\op_amp.kicad_sch")
-		(date "2026-11-20T12:33:13")
+		(date "2026-11-29T14:13:34")
 		(tool "Eeschema 10.0.5")
 		(sheet
 			(number "1")
@@ -110,8 +110,8 @@
 		)
 		(comp
 			(ref "J1")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
+			(value "Conn_01x10_Pin")
+			(description "Generic connector, single row, 01x10, script generated")
 			(fields
 				(field
 					(name "Footprint")
@@ -120,12 +120,12 @@
 					(name "Datasheet")
 				)
 				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
+					(name "Description") "Generic connector, single row, 01x10, script generated")
 			)
 			(libsource
 				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
+				(part "Conn_01x10_Pin")
+				(description "Generic connector, single row, 01x10, script generated")
 			)
 			(property
 				(name "Sheetname")
@@ -137,17 +137,17 @@
 			)
 			(property
 				(name "ki_keywords")
-				(value "screw terminal")
+				(value "connector")
 			)
 			(property
 				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
+				(value "Connector*:*_1x??_*")
 			)
 			(sheetpath
 				(names "/")
 				(tstamps "/")
 			)
-			(tstamps "e10eb8c9-88e2-4db6-b0fd-85aa44bfc670")
+			(tstamps "a00c07df-9951-4fdf-83ed-dc39a6ea45ab")
 			(units
 				(unit
 					(name "A")
@@ -155,260 +155,32 @@
 						(pin
 							(num "1")
 						)
-					)
-				)
-			)
-		)
-		(comp
-			(ref "J2")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			(fields
-				(field
-					(name "Footprint")
-				)
-				(field
-					(name "Datasheet")
-				)
-				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(libsource
-				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(property
-				(name "Sheetname")
-				(value "Root")
-			)
-			(property
-				(name "Sheetfile")
-				(value "op_amp.kicad_sch")
-			)
-			(property
-				(name "ki_keywords")
-				(value "screw terminal")
-			)
-			(property
-				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
-			)
-			(sheetpath
-				(names "/")
-				(tstamps "/")
-			)
-			(tstamps "a3182830-bb73-4890-846f-501e98c5d7d8")
-			(units
-				(unit
-					(name "A")
-					(pins
 						(pin
-							(num "1")
+							(num "2")
 						)
-					)
-				)
-			)
-		)
-		(comp
-			(ref "J3")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			(fields
-				(field
-					(name "Footprint")
-				)
-				(field
-					(name "Datasheet")
-				)
-				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(libsource
-				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(property
-				(name "Sheetname")
-				(value "Root")
-			)
-			(property
-				(name "Sheetfile")
-				(value "op_amp.kicad_sch")
-			)
-			(property
-				(name "ki_keywords")
-				(value "screw terminal")
-			)
-			(property
-				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
-			)
-			(sheetpath
-				(names "/")
-				(tstamps "/")
-			)
-			(tstamps "79cf3435-f2a9-4bf2-96da-72f0291c6faf")
-			(units
-				(unit
-					(name "A")
-					(pins
 						(pin
-							(num "1")
+							(num "3")
 						)
-					)
-				)
-			)
-		)
-		(comp
-			(ref "J4")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			(fields
-				(field
-					(name "Footprint")
-				)
-				(field
-					(name "Datasheet")
-				)
-				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(libsource
-				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(property
-				(name "Sheetname")
-				(value "Root")
-			)
-			(property
-				(name "Sheetfile")
-				(value "op_amp.kicad_sch")
-			)
-			(property
-				(name "ki_keywords")
-				(value "screw terminal")
-			)
-			(property
-				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
-			)
-			(sheetpath
-				(names "/")
-				(tstamps "/")
-			)
-			(tstamps "905c24c8-9f1b-4ffb-9943-1a336c0f198a")
-			(units
-				(unit
-					(name "A")
-					(pins
 						(pin
-							(num "1")
+							(num "4")
 						)
-					)
-				)
-			)
-		)
-		(comp
-			(ref "J5")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			(fields
-				(field
-					(name "Footprint")
-				)
-				(field
-					(name "Datasheet")
-				)
-				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(libsource
-				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(property
-				(name "Sheetname")
-				(value "Root")
-			)
-			(property
-				(name "Sheetfile")
-				(value "op_amp.kicad_sch")
-			)
-			(property
-				(name "ki_keywords")
-				(value "screw terminal")
-			)
-			(property
-				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
-			)
-			(sheetpath
-				(names "/")
-				(tstamps "/")
-			)
-			(tstamps "71f5e000-67ba-478e-96bf-2adeb5201eeb")
-			(units
-				(unit
-					(name "A")
-					(pins
 						(pin
-							(num "1")
+							(num "5")
 						)
-					)
-				)
-			)
-		)
-		(comp
-			(ref "J6")
-			(value "EDGE_PAD")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			(fields
-				(field
-					(name "Footprint")
-				)
-				(field
-					(name "Datasheet")
-				)
-				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(libsource
-				(lib "Connector")
-				(part "Screw_Terminal_01x01")
-				(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
-			)
-			(property
-				(name "Sheetname")
-				(value "Root")
-			)
-			(property
-				(name "Sheetfile")
-				(value "op_amp.kicad_sch")
-			)
-			(property
-				(name "ki_keywords")
-				(value "screw terminal")
-			)
-			(property
-				(name "ki_fp_filters")
-				(value "TerminalBlock*:*")
-			)
-			(sheetpath
-				(names "/")
-				(tstamps "/")
-			)
-			(tstamps "ca06530e-1849-4a26-931d-090e6b0d101f")
-			(units
-				(unit
-					(name "A")
-					(pins
 						(pin
-							(num "1")
+							(num "6")
+						)
+						(pin
+							(num "7")
+						)
+						(pin
+							(num "8")
+						)
+						(pin
+							(num "9")
+						)
+						(pin
+							(num "10")
 						)
 					)
 				)
@@ -2394,16 +2166,16 @@
 	(libparts
 		(libpart
 			(lib "Connector")
-			(part "Screw_Terminal_01x01")
-			(description "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
+			(part "Conn_01x10_Pin")
+			(description "Generic connector, single row, 01x10, script generated")
 			(footprints
-				(fp "TerminalBlock*:*")
+				(fp "Connector*:*_1x??_*")
 			)
 			(fields
 				(field
 					(name "Reference") "J")
 				(field
-					(name "Value") "Screw_Terminal_01x01")
+					(name "Value") "Conn_01x10_Pin")
 				(field
 					(name "Footprint")
 				)
@@ -2411,12 +2183,57 @@
 					(name "Datasheet")
 				)
 				(field
-					(name "Description") "Generic screw terminal, single row, 01x01, script generated (kicad-library-utils/schlib/autogen/connector/)")
+					(name "Description") "Generic connector, single row, 01x10, script generated")
 			)
 			(pins
 				(pin
 					(num "1")
 					(name "Pin_1")
+					(type "passive")
+				)
+				(pin
+					(num "2")
+					(name "Pin_2")
+					(type "passive")
+				)
+				(pin
+					(num "3")
+					(name "Pin_3")
+					(type "passive")
+				)
+				(pin
+					(num "4")
+					(name "Pin_4")
+					(type "passive")
+				)
+				(pin
+					(num "5")
+					(name "Pin_5")
+					(type "passive")
+				)
+				(pin
+					(num "6")
+					(name "Pin_6")
+					(type "passive")
+				)
+				(pin
+					(num "7")
+					(name "Pin_7")
+					(type "passive")
+				)
+				(pin
+					(num "8")
+					(name "Pin_8")
+					(type "passive")
+				)
+				(pin
+					(num "9")
+					(name "Pin_9")
+					(type "passive")
+				)
+				(pin
+					(num "10")
+					(name "Pin_10")
 					(type "passive")
 				)
 			)
@@ -2594,9 +2411,9 @@
 			(name "+V")
 			(class "Default")
 			(node
-				(ref "J6")
-				(pin "1")
-				(pinfunction "Pin_1_1")
+				(ref "J1")
+				(pin "10")
+				(pinfunction "Pin_10_10")
 				(pintype "passive")
 			)
 			(node
@@ -2670,9 +2487,9 @@
 			(name "INV")
 			(class "Default")
 			(node
-				(ref "J4")
-				(pin "1")
-				(pinfunction "Pin_1_1")
+				(ref "J1")
+				(pin "7")
+				(pinfunction "Pin_7_7")
 				(pintype "passive")
 			)
 			(node
@@ -3168,9 +2985,9 @@
 			(name "Non_INVERT")
 			(class "Default")
 			(node
-				(ref "J3")
-				(pin "1")
-				(pinfunction "Pin_1_1")
+				(ref "J1")
+				(pin "5")
+				(pinfunction "Pin_5_5")
 				(pintype "passive")
 			)
 			(node
@@ -3185,9 +3002,9 @@
 			(name "OFFSET_NULL")
 			(class "Default")
 			(node
-				(ref "J2")
-				(pin "1")
-				(pinfunction "Pin_1_1")
+				(ref "J1")
+				(pin "3")
+				(pinfunction "Pin_3_3")
 				(pintype "passive")
 			)
 			(node
@@ -3207,9 +3024,9 @@
 			(name "OUTPUT")
 			(class "Default")
 			(node
-				(ref "J5")
-				(pin "1")
-				(pinfunction "Pin_1_1")
+				(ref "J1")
+				(pin "9")
+				(pinfunction "Pin_9_9")
 				(pintype "passive")
 			)
 			(node
@@ -3231,6 +3048,50 @@
 		)
 		(net
 			(code "27")
+			(name "unconnected-(J1-Pin_2-Pad2)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "2")
+				(pinfunction "Pin_2_2")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "28")
+			(name "unconnected-(J1-Pin_4-Pad4)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "4")
+				(pinfunction "Pin_4_4")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "29")
+			(name "unconnected-(J1-Pin_6-Pad6)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "6")
+				(pinfunction "Pin_6_6")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "30")
+			(name "unconnected-(J1-Pin_8-Pad8)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "8")
+				(pinfunction "Pin_8_8")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "31")
 			(name "unconnected-(Q18-C-Pad3)")
 			(class "Default")
 			(node

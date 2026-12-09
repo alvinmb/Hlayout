@@ -2618,16 +2618,6 @@
 	)
 	(wire
 		(pts
-			(xy 29.21 176.53) (xy 35.56 176.53)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "47d781a3-0cbc-4bd5-a56f-d99174911b63")
-	)
-	(wire
-		(pts
 			(xy 143.51 121.92) (xy 143.51 124.46)
 		)
 		(stroke
@@ -2938,16 +2928,6 @@
 	)
 	(wire
 		(pts
-			(xy 29.21 171.45) (xy 35.56 171.45)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "810729b4-1ea9-442a-a63e-83e5c65bdcff")
-	)
-	(wire
-		(pts
 			(xy 187.96 59.69) (xy 187.96 80.01)
 		)
 		(stroke
@@ -3125,16 +3105,6 @@
 			(type default)
 		)
 		(uuid "ae4000bc-e37d-49ef-b8ac-8e17d5097d1a")
-	)
-	(wire
-		(pts
-			(xy 26.67 166.37) (xy 35.56 166.37)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "b311eead-a65b-4125-be1a-f0c4de7c7d01")
 	)
 	(wire
 		(pts
@@ -3358,16 +3328,6 @@
 	)
 	(wire
 		(pts
-			(xy 27.94 191.77) (xy 35.56 191.77)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "dc477d54-bd85-4c15-8613-f2026cc5e16e")
-	)
-	(wire
-		(pts
 			(xy 209.55 38.1) (xy 238.76 38.1)
 		)
 		(stroke
@@ -3526,7 +3486,7 @@
 		)
 		(uuid "ff989faa-645e-46c4-9f7b-9a0a400227c1")
 	)
-	(global_label "OUTPUT"
+	(global_label "OFFSET_NULL"
 		(shape input)
 		(at 27.94 186.69 180)
 		(fields_autoplaced yes)
@@ -3539,54 +3499,6 @@
 		(uuid "054fab7f-de5b-461e-95f5-e78e546337e4")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 17.7581 186.69 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-	)
-	(global_label "Non_INVERT"
-		(shape input)
-		(at 29.21 176.53 180)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "3c51690c-0b6b-42ce-94a3-68477b53d718")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 15.2182 176.53 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-	)
-	(global_label "+V"
-		(shape input)
-		(at 27.94 191.77 180)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "3d855035-dc0e-4749-bb29-3e95cbc49443")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 22.2938 191.77 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3739,54 +3651,6 @@
 					(size 1.27 1.27)
 				)
 				(justify left)
-			)
-		)
-	)
-	(global_label "-V"
-		(shape input)
-		(at 26.67 166.37 180)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "b74f16b9-59ce-4679-acc9-ee8cca26cc8f")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 21.0238 166.37 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-	)
-	(global_label "OFFSET_NULL"
-		(shape input)
-		(at 29.21 171.45 180)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "e1398066-49ee-4cc7-a9aa-d59dde8f1889")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 13.7062 171.45 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
 			)
 		)
 	)
@@ -7133,6 +6997,142 @@
 					(reference "Q4")
 					(unit 1)
 				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 26.67 153.67) (xy 35.56 153.67)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ca3d169c-9c63-43dc-87ff-06f92d412815")
+	)
+	(global_label "+V"
+		(shape input)
+		(at 26.67 153.67 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "42158dbb-d41c-49d2-a591-1178b3b68aec")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 21.02 153.67 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 26.67 163.83) (xy 35.56 163.83)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "e3c5df1e-51d4-4a07-a2b5-a549701db66c")
+	)
+	(global_label "-V"
+		(shape input)
+		(at 26.67 163.83 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b294ea35-343a-4419-a00d-4d724d34863c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 21.02 163.83 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 26.67 173.99) (xy 35.56 173.99)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dc3121cb-ad2e-4592-8cde-37f6410690fe")
+	)
+	(global_label "Non_INVERT"
+		(shape input)
+		(at 26.67 173.99 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "76e2191b-aeee-46df-9e5f-1a0b9b1fce5c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 21.02 173.99 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 26.67 184.15) (xy 35.56 184.15)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "6b3f0c6f-475f-4d59-8807-6fd19b78d00d")
+	)
+	(global_label "OUTPUT"
+		(shape input)
+		(at 26.67 184.15 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "30853ba0-f7fd-4cc3-b501-59751b48ca04")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 21.02 184.15 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
 			)
 		)
 	)
