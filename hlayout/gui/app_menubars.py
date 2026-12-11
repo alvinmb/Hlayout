@@ -232,6 +232,10 @@ class MenuBarsMixin:
         editm.add_command(label="Rip Up and Reroute", command=lambda: self.canvas.set_mode("ripup"))
         editm.add_command(label="Highlight Net", command=self._highlight_net_tool)
         editm.add_command(label="Clear Net Highlight", command=self._clear_net_highlight)
+        self.highlight_shorts_var = tk.BooleanVar(value=self.highlight_shorts)
+        editm.add_checkbutton(label="Highlight Shorts", variable=self.highlight_shorts_var,
+                              command=self._toggle_highlight_shorts)
+        editm.add_command(label="Go to Next Short", command=self._goto_next_short)
         editm.add_separator()
         editm.add_command(label="Rotate 90°", command=self._rotate_selected, accelerator="R")
         editm.add_command(label="Copy...", command=self._copy_selected)

@@ -3837,6 +3837,7 @@ class LayoutCanvas(tk.Canvas):
         self._draw_sli()
         self._draw_reroute_target()
         self._draw_issue_markers()
+        self._draw_short_highlight()
         if (self.draw_mode == "iroute" or self._resume_iroute) and self.iroute_tool is not None:
             self.iroute_tool.draw()             # its preview stays up while zooming / panning
 
@@ -4038,6 +4039,49 @@ class LayoutCanvas(tk.Canvas):
 
     #: set by the App: a callable returning the highlight traced again
     retrace_net_highlight = None
+
+    # --- Highlight Shorts overlay -------------------------------------------
+    #: Session.shorts_overlay()'s result, set by the App after every change
+    #: (None / [] = nothing to show)
+    short_highlight = None
+    SHORT_HIGHLIGHT_COLOR = "#ff2020"
+    SHORT_MARK_COLOR = "#ffff00"
+
+    def _draw_short_highlight(self):
+        """Every short circuit: all the copper of the shorted nets filled
+        red and outlined thick, and each place where the nets meet ringed
+        with a red/yellow target and labelled with the nets -- drawn on
+        top of the layout so a short can't be missed."""
+        shorts = getattr(self, "short_highlight", None)
+        if not shorts:
+            return
+        tag = "short_highlight"
+        col, mark = self.SHORT_HIGHLIGHT_COLOR, self.SHORT_MARK_COLOR
+        for sh in shorts:
+            if sh.get("cell_name", self.cell_name) != self.cell_name:
+                continue
+            for _layer, poly in sh.get("pieces") or []:
+                for k, ring in enumerate([poly.exterior] + list(poly.interiors)):
+                    pts = []
+                    for x, y in ring.coords:
+                        pts.extend(self.to_px(x, y))
+                    if len(pts) < 6:
+                        continue
+                    if k == 0:
+                        self.create_polygon(*pts, fill=col, stipple="gray50", outline="",
+                                            tags=tag)
+                    self.create_line(*pts, fill=col, width=3, tags=tag)
+            label = " + ".join(sh.get("nets") or [])
+            for i, (x, y) in enumerate(sh.get("at") or []):
+                px, py = self.to_px(x, y)
+                for r, c in ((18, mark), (12, col), (6, mark)):
+                    self.create_oval(px - r, py - r, px + r, py + r, outline=c, width=3,
+                                     tags=tag)
+                self.create_line(px - 24, py, px + 24, py, fill=mark, width=2, tags=tag)
+                self.create_line(px, py - 24, px, py + 24, fill=mark, width=2, tags=tag)
+                if i == 0 and label:
+                    self.create_text(px + 22, py - 22, text="SHORT: " + label, anchor="sw",
+                                     fill=mark, font=("Segoe UI", 10, "bold"), tags=tag)
 
     def _layout_signature(self):
         """Cheap fingerprint of the shown cell's geometry: where every

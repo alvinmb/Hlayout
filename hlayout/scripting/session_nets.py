@@ -300,6 +300,35 @@ class NetsMixin:
             self.net_highlight = None
             self._notify()
 
+    def shorts_overlay(self, cell_name: Optional[str] = None, shorts=None) -> list:
+        """What Highlight Shorts draws: one dict per short circuit --
+        {"nets", "pins", "at", "where", "pieces", "cell_name"}, ``pieces``
+        [(layer, shapely Polygon)] every piece of copper of the shorted
+        group (the joined nets), ``at`` where the nets meet (see
+        find_shorts()). ``shorts``: find_shorts()'s result if you already
+        have it. [] when there are no shorts. Never edits the design."""
+        name = cell_name or self.current_cell_name
+        if shorts is None:
+            shorts = self.find_shorts(cell_name=name)
+        if not shorts:
+            return []
+        tracer = self.net_tracer(cell_name=name)
+        out = []
+        for x in shorts:
+            tr = None
+            for ps in x.get("pins", {}).values():
+                for p in ps:
+                    tr = tracer.trace_pin(p)
+                    if tr is not None:
+                        break
+                if tr is not None:
+                    break
+            out.append({"nets": list(x["nets"]), "pins": x.get("pins", {}),
+                        "at": list(x.get("at") or []), "where": list(x.get("where") or []),
+                        "pieces": list(tr.pieces) if tr is not None else [],
+                        "cell_name": name})
+        return out
+
     def extract_netlist(self, conductor_layers=None, cell_name: Optional[str] = None,
                         include_bonds: bool = True) -> List["Net"]:
         """Extract the electrical netlist of `cell_name` (default: the

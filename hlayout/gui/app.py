@@ -1233,6 +1233,8 @@ class App(
         # A brand new document, not an edit -- nothing to undo into it.
         self.session.clear_undo_history()
         self._update_undo_redo_menu_state()
+        self._shorts_seen = self._shorts_sig = None     # its shorts aren't an edit's
+        self._short_cursor = -1
         self.current_path = None
         self.canvas.library = self.session.library
         self.canvas.set_cell(self.session.current_cell_name)
@@ -1261,6 +1263,8 @@ class App(
         # A different document was just loaded -- nothing to undo into it.
         self.session.clear_undo_history()
         self._update_undo_redo_menu_state()
+        self._shorts_seen = self._shorts_sig = None     # its shorts aren't an edit's
+        self._short_cursor = -1
         self.current_path = path
         self.canvas.library = lib
         self.canvas.set_cell(lib.top_cell_name)
@@ -1612,6 +1616,10 @@ class App(
 
     def refresh_all(self):
         self.canvas.net_highlight = getattr(self.session, "net_highlight", None)
+        # shorts first: the short highlight they set is drawn this redraw
+        self._watch_shorts()
+        self.canvas.short_highlight = (self._short_overlay if self.highlight_shorts
+                                       else None)
         self.canvas.redraw()
         self._refresh_cell_list()
         self._refresh_layer_choices()
@@ -1619,7 +1627,6 @@ class App(
             self.layer_panel.sync()
         self._update_properties_panel()
         self._watch_bonds()
-        self._watch_shorts()
 
     #: (die, pin) of every broken wire bond seen at the last refresh
     _bond_faults_seen = None
@@ -1628,15 +1635,49 @@ class App(
     _shorts_seen = None
     _shorts_sig = None
 
+    #: Edit > Highlight Shorts: every short circuit drawn in red on the
+    #: canvas, where the nets meet ringed (on by default)
+    highlight_shorts = True
+    #: shorts are never allowed: an edit that makes a new one is undone
+    block_shorts = True
+    #: Session.shorts_overlay() at the last change (what the canvas draws)
+    _short_overlay = ()
+    #: set while a blocked edit is being undone (refreshes then skip the
+    #: shorts check)
+    _blocking_short = False
+    #: the shorts the last Go to Next Short visited
+    _short_cursor = -1
+
+    @staticmethod
+    def _short_text(x):
+        at = x.get("at") or []
+        where = (f" at ({at[0][0] / 1000:.2f}, {at[0][1] / 1000:.2f}) mm" if at else "")
+        how = ((x.get("where") or [{}])[0].get("how") or "") if x.get("where") else ""
+        how = {"touch": " (copper touching)", "via": " (a contact through the dielectric)",
+               "pin": " (on a pad / bond landing)", "jumper": " (a wire-bond jumper)"}.get(how, "")
+        return f"{' + '.join(x['nets'])}{where}{how}"
+
+    def _log_short(self, text, name):
+        try:
+            from ..userdir import user_dir
+            with open(os.path.join(user_dir(), "shorts.log"), "a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  "
+                         f"{getattr(self, 'current_path', None) or ''}  cell {name}  {text}\n")
+        except OSError:
+            pass
+
     def _watch_shorts(self):
-        """After every change: a short that has just appeared -- a drag, a
-        nudge, an edit or a tool put copper of two nets together -- is
-        reported on the status bar with where it is and Ctrl+Z to undo it,
-        and logged to shorts.log in the HLayout user folder. Editing stays
-        free (a short can be on the way to something), but never silent.
-        Shorts already there when the design was opened are not blamed on
-        an edit. Skipped when the design hasn't changed (the SLI
-        fingerprint)."""
+        """After every change: shorts are found again (when the design has
+        changed -- the SLI fingerprint) and, with Edit > Highlight Shorts
+        on, drawn in red with where the nets meet ringed. Shorts are never
+        allowed: a change that joins two nets that weren't joined before
+        -- a drag, a nudge, an edit, a tool, a script -- is undone straight
+        after (see _block_new_shorts), reported on the status bar and
+        logged to shorts.log in the HLayout user folder. Shorts already
+        there when the design was opened are shown, not blamed on an
+        edit."""
+        if self._blocking_short:
+            return
         try:
             sig = self.canvas._sli_signature()
         except Exception:
@@ -1649,37 +1690,122 @@ class App(
             shorts = self.session.find_shorts(cell_name=name) if name else []
         except Exception:
             return
+        try:
+            self._short_overlay = (self.session.shorts_overlay(cell_name=name, shorts=shorts)
+                                   if shorts and self.highlight_shorts else ())
+        except Exception:
+            self._short_overlay = ()
         keys = {frozenset(x["nets"]) for x in shorts}
         prev = self._shorts_seen
         self._shorts_seen = keys
         if prev is None:
+            if shorts:
+                self.status.set(f"{len(shorts)} short(s) in this design, shown in red "
+                                f"(Edit > Go to Next Short): "
+                                + "; ".join(self._short_text(x) for x in shorts[:3]))
             return
         # new: nets joined that weren't before (a short that only shrank or
         # stayed is not news)
         new = [x for x in shorts if not any(frozenset(x["nets"]) <= p for p in prev)]
         if not new:
             return
-        x = new[0]
-        at = x.get("at") or []
-        where = (f" at ({at[0][0] / 1000:.2f}, {at[0][1] / 1000:.2f}) mm" if at else "")
-        how = ((x.get("where") or [{}])[0].get("how") or "") if x.get("where") else ""
-        how = {"touch": " (copper touching)", "via": " (a contact through the dielectric)",
-               "pin": " (on a pad / bond landing)", "jumper": " (a wire-bond jumper)"}.get(how, "")
-        try:
-            from ..userdir import user_dir
-            with open(os.path.join(user_dir(), "shorts.log"), "a", encoding="utf-8") as fh:
-                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  "
-                         f"{getattr(self, 'current_path', None) or ''}  cell {name}  "
-                         f"{' + '.join(x['nets'])}{where}{how}\n")
-        except OSError:
-            pass
-        self.status.set(f"NEW SHORT after an edit: {' + '.join(x['nets'])}{where}{how}"
+        if self.block_shorts and self.session.can_undo():
+            # after the change has finished (a tool or script may still be
+            # inside the call that told us about it)
+            self.after_idle(lambda: self._block_new_shorts(prev, new))
+            return
+        text = self._short_text(new[0])
+        self._log_short(text, name)
+        self.status.set(f"NEW SHORT after an edit: {text}"
                         + (f" (+{len(new) - 1} more)" if len(new) > 1 else "")
                         + " -- Ctrl+Z undoes it")
         try:
             self.bell()
         except Exception:
             pass
+
+    def _block_new_shorts(self, prev, new):
+        """Undo the change that made the short(s) ``new`` (nets joined
+        that the sets ``prev`` didn't join): one undo step at a time, up to
+        5, until no new short is left."""
+        name = self.session.current_cell_name
+        undone, left = 0, new
+        self._blocking_short = True
+        try:
+            for _ in range(5):
+                if not self.session.can_undo() or not self.session.undo():
+                    break
+                undone += 1
+                try:
+                    shorts = self.session.find_shorts(cell_name=self.session.current_cell_name)
+                except Exception:
+                    break
+                left = [x for x in shorts if not any(frozenset(x["nets"]) <= p for p in prev)]
+                if not left:
+                    break
+        finally:
+            self._blocking_short = False
+        text = self._short_text(new[0])
+        self._log_short(("BLOCKED " if not left else "NOT BLOCKED ") + text, name)
+        # start the check afresh on the design as it is now
+        self._shorts_sig = None
+        self._shorts_seen = None if left else prev
+        self.canvas.selected = None
+        self.canvas.set_cell(self.session.current_cell_name)
+        self.refresh_all()
+        if left:
+            self.status.set(f"SHORT: {self._short_text(left[0])} -- {undone} undo step(s) "
+                            f"could not take it out; it is shown in red")
+        else:
+            self.status.set(f"SHORT BLOCKED: {text} -- the edit was undone "
+                            f"({undone} step{'s' if undone != 1 else ''}); shorts are not "
+                            f"allowed")
+        try:
+            self.bell()
+        except Exception:
+            pass
+
+    def _toggle_highlight_shorts(self):
+        """Edit > Highlight Shorts (tick box)."""
+        var = getattr(self, "highlight_shorts_var", None)
+        self.highlight_shorts = bool(var.get()) if var is not None else not self.highlight_shorts
+        self._shorts_sig = None
+        self.refresh_all()
+        n = len(self._short_overlay or ())
+        self.status.set(("shorts highlighted: " + (f"{n} short(s)" if n else "no shorts"))
+                        if self.highlight_shorts else "short highlight off")
+
+    def _goto_next_short(self):
+        """Edit > Go to Next Short: centre the view on the next short's
+        meeting point (zoomed to its copper), and say which nets."""
+        name = self.session.current_cell_name
+        try:
+            ov = self.session.shorts_overlay(cell_name=name) if name else []
+        except Exception as e:
+            self.status.set(f"shorts: {e}")
+            return
+        if not ov:
+            self.status.set("no shorts: no copper joins two named nets")
+            return
+        if not self.highlight_shorts:
+            self.highlight_shorts = True
+            var = getattr(self, "highlight_shorts_var", None)
+            if var is not None:
+                var.set(True)
+        self._short_cursor = (self._short_cursor + 1) % len(ov)
+        x = ov[self._short_cursor]
+        at = x.get("at") or []
+        if at:
+            cx, cy = at[0]
+            h = 1500
+            self.canvas.zoom_to_window(cx - h, cy - h, cx + h, cy + h)
+        elif x.get("pieces"):
+            from shapely.ops import unary_union
+            b = unary_union([g for _l, g in x["pieces"]]).bounds
+            self.canvas.zoom_to_window(*b)
+        self._shorts_sig = None
+        self.refresh_all()
+        self.status.set(f"short {self._short_cursor + 1} of {len(ov)}: {self._short_text(x)}")
 
     def _watch_bonds(self):
         """After every change: a wire bond that has just broken (its finger

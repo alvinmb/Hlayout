@@ -193,7 +193,9 @@ def test_a_short_points_at_the_small_clip_not_somewhere_along_the_track():
     assert 6100 <= x <= 6200 and 4800 <= y <= 5200
 
 
-def test_an_edit_that_makes_a_short_is_reported_on_the_status_bar():
+def test_an_edit_that_makes_a_short_is_undone_and_reported():
+    """Shorts are never allowed: the edit that joins two nets is undone
+    straight after, and the status bar says so."""
     tk = pytest.importorskip("tkinter")
     from hlayout.gui.app import App
     s0 = _board()
@@ -211,12 +213,64 @@ def test_an_edit_that_makes_a_short_is_reported_on_the_status_bar():
         s.current_cell_name = "TOP"
         app.canvas.cell_name = "TOP"
         app.refresh_all()                                  # baseline: no shorts
+        n = len(s.cell.shapes)
+        s.checkpoint()
         s.path(3, [(3000, 5000), (3000, 7000)], 300)       # joins A and B
         app.refresh_all()
+        app.update()                                       # the deferred block runs
         msg = app.status.get()
-        assert msg.startswith("NEW SHORT") and "A + B" in msg and "Ctrl+Z" in msg
-        app.status.set("")
-        app.refresh_all()                                  # same short: not reported again
-        assert app.status.get() == ""
+        assert msg.startswith("SHORT BLOCKED") and "A + B" in msg
+        assert s.find_shorts(cell_name="TOP") == []
+        assert len(s.cell.shapes) == n
     finally:
         app.destroy()
+
+
+def test_a_short_already_in_the_design_is_highlighted_not_undone():
+    tk = pytest.importorskip("tkinter")
+    from hlayout.gui.app import App
+    s0 = _board()
+    s0.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s0.rect(3, 300, 6700, 900, 7300, pin="B1")
+    s0.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    s0.path(3, [(600, 5000), (4000, 5000)], 300)
+    s0.path(3, [(600, 7000), (4000, 7000)], 300)
+    s0.path(3, [(3000, 5000), (3000, 7000)], 300)          # the short, there from the start
+    try:
+        app = App(s0.library)
+    except tk.TclError as e:
+        pytest.skip(f"no display available: {e}")
+    try:
+        s = app.session
+        s.current_cell_name = "TOP"
+        app.canvas.cell_name = "TOP"
+        app.refresh_all()
+        app.update()
+        assert len(s.find_shorts(cell_name="TOP")) == 1    # still there
+        ov = app.canvas.short_highlight
+        assert ov and ov[0]["nets"] == ["A", "B"] and ov[0]["pieces"] and ov[0]["at"]
+        assert app.canvas.find_withtag("short_highlight")
+        app.highlight_shorts_var.set(False)
+        app._toggle_highlight_shorts()
+        assert not app.canvas.find_withtag("short_highlight")
+        app._goto_next_short()                             # turns it back on
+        assert app.highlight_shorts and app.canvas.find_withtag("short_highlight")
+        assert app.status.get().startswith("short 1 of 1: A + B")
+    finally:
+        app.destroy()
+
+
+def test_shorts_overlay_gives_the_shorted_copper_and_where_it_meets():
+    s = _board()
+    s.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s.rect(3, 5700, 8700, 6300, 9300, pin="B1")
+    s.set_net_names({"IO.A1": "A", "IO.B1": "B"})
+    assert s.shorts_overlay(cell_name="TOP") == []
+    s.path(3, [(600, 5000), (8000, 5000)], 300)
+    s.path(3, [(6000, 9000), (6000, 5000)], 300)
+    ov = s.shorts_overlay(cell_name="TOP")
+    assert len(ov) == 1 and ov[0]["nets"] == ["A", "B"]
+    from shapely.ops import unary_union
+    b = unary_union([g for _l, g in ov[0]["pieces"]]).bounds
+    assert b[0] <= 600 and b[2] >= 8000 and b[3] >= 9000
+    assert ov[0]["at"]
