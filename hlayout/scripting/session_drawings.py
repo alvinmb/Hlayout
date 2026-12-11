@@ -874,6 +874,27 @@ class DrawingsMixin:
         from .assembly import generate_assembly_drawing
         return generate_assembly_drawing(self, save=save, **settings)
 
+    def generate_package_drawing(self, save: bool = True, **settings) -> dict:
+        """Build (or rebuild) the package (outline) drawing on the standard
+        drawing sheet: a TOP VIEW of the package -- outside size, pins with
+        their numbers, a pin-1 circle and the code markings -- a SIDE VIEW
+        (body, lid and pins with height / pin length dimensions) and the
+        pin function table, placed into one cell (default "PKGDWG").
+
+        Any key of hlayout.scripting.package_drawing.DEFAULT_PACKAGE_SETTINGS
+        may be passed (package_cell=, markings=[...], marking_mm=,
+        pin1_dia_mm=, body_height_mm=, lid_height_mm=, pin_length_mm=,
+        size=, orientation=, scale=, title=, dwg_no=, pin_functions=, ...);
+        the rest come from the design's saved package drawing settings, and
+        with ``save`` (default True) the passed keys are saved back, so a
+        bare ``generate_package_drawing()`` rebuilds the last drawing.
+        One undo step.
+
+        Returns {"cell", "package", "scale", "layout", "parts", "facts",
+        "pin_functions_from", "warnings"}."""
+        from .package_drawing import generate_package_drawing
+        return generate_package_drawing(self, save=save, **settings)
+
     def top_view_layer_roles(self) -> dict:
         """{layer: role} for the role-based Top View stacking (and the
         Top View window's layer table): "resistor", "conductor", "glaze",

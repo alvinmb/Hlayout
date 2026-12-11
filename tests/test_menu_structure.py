@@ -2107,7 +2107,7 @@ def test_drc_violations_are_shown_on_the_layout():
 
 def test_documentation_generators_are_on_the_documentation_menu_only():
     # drawings, renders and printouts: one Documentation menu, not File / Tools
-    docs = ("Assembly Drawing...", "Top View...", "Resistor Table...",
+    docs = ("Assembly Drawing...", "Package Drawing...", "Top View...", "Resistor Table...",
             "Pin Function Table...", "Export to SolidCraft...",
             "Export to FreeCAD (3D Macro)...", "Build 3D Component Library...", "Print...")
     app = _make_app()

@@ -554,6 +554,28 @@ a resistor; this draws it):
                                        bare ASSEMBLY rebuilds the last drawing.
                                        Also available as
                                        Session.generate_assembly_drawing()
+    PKGDRAW [<key>=<value> ...]
+                                       build the package (outline) drawing on the
+                                       drawing sheet: TOP VIEW of the package
+                                       (outside size, pins + numbers, pin-1
+                                       circle, code markings), SIDE VIEW (body,
+                                       lid, pins; height / pin length) and the
+                                       pin function table -- cells PKG_SHEET,
+                                       PKG_VIEW, PKG_PINTABLE placed into PKGDWG.
+                                       Keys: package=<cell> marking="L1|L2"
+                                       markingmm=<mm> pin1dia=<mm> body=<mm>
+                                       lid=<mm> pinlen=<mm> pindia=<mm>
+                                       side=0|1 size=A4|A3 orientation=...
+                                       scale=<n> title= dwgno= issue= drawnby=
+                                       ... tol=<text> notes="N1|N2" pins=0|1
+                                       pintable=0|1 layer=<n|name> cell=<name>,
+                                       or any package setting by its own name.
+                                       Pin functions come from the Assembly
+                                       Drawing / Pin Function Table, else the
+                                       netlist. Settings are saved with the
+                                       design, so a bare PKGDRAW rebuilds the
+                                       last drawing. Also available as
+                                       Session.generate_package_drawing()
 
 Layer-based mask operations (resize/boolean, like a GDSII CAM system's
 Size/AND/OR deck operators -- any Path on an input layer is converted
@@ -1916,6 +1938,67 @@ class CommandInterpreter:
             raise CommandError(str(e))
         msg = (f"generated assembly drawing {r['cell']!r} -- top view at "
                f"{_scale_text(r['scale'])}, tables {r['layout']}")
+        if r["warnings"]:
+            msg += "; " + "; ".join(r["warnings"])
+        return msg
+
+    _PKGDRAW_ALIASES = {
+        "package": "package_cell", "pkg": "package_cell", "marking": "markings",
+        "markings": "markings", "markingmm": "marking_mm", "pin1dia": "pin1_dia_mm",
+        "body": "body_height_mm", "lid": "lid_height_mm", "pinlen": "pin_length_mm",
+        "pindia": "pin_dia_mm", "side": "side_view", "tol": "dim_tolerance",
+        "pins": "pin_numbers", "pintable": "pin_table", "pergroup": "pins_per_group",
+        "dwgno": "dwg_no", "drawnby": "drawn_by", "drawndate": "drawn_date",
+        "checkedby": "checked_by", "checkeddate": "checked_date",
+        "approvedby": "approved_by", "approveddate": "approved_date",
+        "tabletext": "table_text_mm", "design": "design_cell", "cell": "cell_name",
+        "dims": "dimensions",
+    }
+
+    def _cmd_pkgdraw(self, args):
+        from ..scripting.assembly import _scale_text
+        from ..scripting.package_drawing import DEFAULT_PACKAGE_SETTINGS
+        usage = ('usage: PKGDRAW [package=<cell>] [marking="LINE1|LINE2"] [markingmm=<mm>] '
+                 "[pin1dia=<mm>] [body=<mm>] [lid=<mm>] [pinlen=<mm>] [side=0|1] "
+                 "[size=A4|A3] [orientation=portrait|landscape] [scale=<n>] [title=<text>] "
+                 "[dwgno=<text>] ... [layer=<n|name>] [cell=<name>]  "
+                 "(no args = rebuild from saved settings)")
+        kwargs = {}
+        for a in args:
+            if "=" not in a:
+                raise CommandError(usage)
+            k, v = a.split("=", 1)
+            k = self._PKGDRAW_ALIASES.get(k.lower(), k.lower())
+            if k not in DEFAULT_PACKAGE_SETTINGS or k == "pin_functions":
+                raise CommandError(f"unknown PKGDRAW option {k!r}")
+            default = DEFAULT_PACKAGE_SETTINGS[k]
+            try:
+                if k in ("layer", "line_layer"):
+                    kwargs[k] = self.session.library.layers.resolve(v)
+                elif k in ("markings", "notes"):
+                    kwargs[k] = [s.strip() for s in v.split("|") if s.strip()]
+                elif k in ("pin1_xy_mm", "marking_offset_mm"):
+                    kwargs[k] = [float(x) for x in v.split(",")] if v else None
+                elif isinstance(default, bool):
+                    kwargs[k] = v.lower() not in ("0", "false", "no", "off")
+                elif isinstance(default, float) or k in ("scale", "lid_margin_mm", "pin_dia_mm"):
+                    kwargs[k] = float(v) if v else None
+                elif isinstance(default, int):
+                    kwargs[k] = int(v)
+                elif default is None:
+                    kwargs[k] = v or None
+                else:
+                    kwargs[k] = v
+            except ValueError:
+                raise CommandError(f"bad value for PKGDRAW option {k!r}: {v!r}")
+        try:
+            r = self.session.generate_package_drawing(**kwargs)
+        except LayoutError as e:
+            raise CommandError(str(e))
+        f = r["facts"]
+        msg = (f"generated package drawing {r['cell']!r} of {r['package']} -- "
+               f"{f['length_mm']:g} x {f['width_mm']:g} mm, {f['pins']} pins, "
+               f"scale {_scale_text(r['scale'])}, pin functions from {r['pin_functions_from']}")
         if r["warnings"]:
             msg += "; " + "; ".join(r["warnings"])
         return msg

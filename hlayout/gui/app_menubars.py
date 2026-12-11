@@ -23,6 +23,7 @@ from .dxf_batch_window import open_dxf_batch_window
 from .gerber_batch_window import open_gerber_batch_window
 from .maskop_window import open_maskop_batch_window
 from .netlist_window import open_netlist_window
+from .package_window import open_package_window
 from .resistor_designer import open_resistor_designer
 from .thermal_window import open_thermal_window
 from .topview_window import open_topview_window
@@ -305,6 +306,7 @@ class MenuBarsMixin:
         #     printouts of the design (nothing here changes the layout) -----
         docm = add_menu("Documentation")
         docm.add_command(label="Assembly Drawing...", command=lambda: open_assembly_window(self))
+        docm.add_command(label="Package Drawing...", command=lambda: open_package_window(self))
         docm.add_command(label="Top View...", command=lambda: open_topview_window(self))
         docm.add_command(label="Resistor Table...", command=lambda: open_resistor_table_window(self))
         docm.add_command(label="Pin Function Table...", command=lambda: open_pin_table_window(self))
