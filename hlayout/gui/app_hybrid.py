@@ -223,18 +223,11 @@ class HybridCommandsMixin:
             self._sync_iroute_bar()
 
     def count_slis(self):
-        """Tools > Count SLIs: how many straight-line interconnects are left
-        to route, overall and per net (IROUTE COUNT)."""
-        try:
-            c = self.session.iroute_count(cell_name=self.canvas.cell_name)
-        except LayoutError as e:
-            dialogs.show_error("Count SLIs", str(e), parent=self)
-            return
-        head = (f"{c['total']} SLI{'' if c['total'] == 1 else 's'} left to route, "
-                f"on {c['nets']} net{'' if c['nets'] == 1 else 's'}")
-        self.status.set(head)
-        lines = [head, ""] + [f"{n:>3}  {net}" for net, n in c["by_net"].items()]
-        dialogs.show_scrollable_text("Count SLIs", lines, parent=self)
+        """Tools > Count SLIs: every SLI left to route, one row each,
+        shortest first; picking one goes to it on the canvas (see
+        gui.sli_count_window). The status bar shows the count."""
+        from .sli_count_window import open_sli_count_window
+        return open_sli_count_window(self)
 
     def unroute_all(self):
         """Tools > Unroute All: delete the routing, back to the SLI (Ctrl+Z undoes)."""

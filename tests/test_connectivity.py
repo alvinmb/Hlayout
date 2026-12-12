@@ -255,7 +255,7 @@ def test_a_short_already_in_the_design_is_highlighted_not_undone():
         assert not app.canvas.find_withtag("short_highlight")
         app._goto_next_short()                             # turns it back on
         assert app.highlight_shorts and app.canvas.find_withtag("short_highlight")
-        assert app.status.get().startswith("short 1 of 1: A + B")
+        assert "short 1 of 1" in app.status.get() and "A + B" in app.status.get()
     finally:
         app.destroy()
 
@@ -274,3 +274,63 @@ def test_shorts_overlay_gives_the_shorted_copper_and_where_it_meets():
     b = unary_union([g for _l, g in ov[0]["pieces"]]).bounds
     assert b[0] <= 600 and b[2] >= 8000 and b[3] >= 9000
     assert ov[0]["at"]
+
+
+def test_shorts_window_and_command_go_to_each_spot():
+    """Edit > Shorts... lists every spot where a short's nets meet and
+    zooms to the one picked; SHORTS / SHORTS NEXT / SHORTS <n> step
+    through the same spots; Go to Next Short too."""
+    tk = pytest.importorskip("tkinter")
+    from hlayout.gui.app import App
+    from hlayout.gui.commands import CommandInterpreter
+    from hlayout.gui.shorts_window import open_shorts_window, short_points
+    s0 = _board()
+    s0.rect(3, 300, 4700, 900, 5300, pin="A1")
+    s0.rect(3, 300, 6700, 900, 7300, pin="B1")
+    s0.rect(3, 300, 10700, 900, 11300, pin="C1")
+    s0.set_net_names({"IO.A1": "A", "IO.B1": "B", "IO.C1": "C"})
+    s0.path(3, [(600, 5000), (9000, 5000)], 300)
+    s0.path(3, [(600, 7000), (9000, 7000)], 300)
+    s0.path(3, [(600, 11000), (9000, 11000)], 300)
+    s0.path(3, [(2000, 5000), (2000, 7000)], 300)          # A + B, near x = 2 mm
+    s0.path(3, [(8000, 7000), (8000, 11000)], 300)         # B + C, near x = 8 mm
+    try:
+        app = App(s0.library)
+    except tk.TclError as e:
+        pytest.skip(f"no display available: {e}")
+    try:
+        s = app.session
+        s.current_cell_name = "TOP"
+        app.canvas.cell_name = "TOP"
+        app.refresh_all()
+        app.update()
+        pts = short_points(s.shorts_overlay(cell_name="TOP"))
+        assert len(pts) >= 2 and all(p["at"] for p in pts)
+        cv = app.canvas
+        win = open_shorts_window(app)
+        assert len(win.points) == len(pts)
+        for i in range(len(pts)):
+            p = win.select(i)
+            x, y = p["at"]
+            px, py = cv.to_px(x, y)
+            w, h = cv.winfo_width(), cv.winfo_height()
+            assert abs(px - w / 2) < w * 0.1 and abs(py - h / 2) < h * 0.1   # centred on it
+            assert cv.short_cursor == i
+        assert win.step(1)["point"] >= 1                     # wraps round
+        win.close()
+        ci = CommandInterpreter(s, None, view=cv)
+        out = ci.run("SHORTS")
+        assert out.splitlines()[0].startswith("1 short(s)") or "short(s)" in out.splitlines()[0]
+        assert "spot 1 of" in out and cv.short_cursor == 0
+        assert ci.run("SHORTS NEXT").startswith("spot 2 of")
+        assert ci.run(f"SHORTS {len(pts)}").startswith(f"spot {len(pts)} of")
+        assert ci.run("SHORTS NEXT").startswith("spot 1 of")            # wraps
+        assert ci.run("SHORTS PREV").startswith(f"spot {len(pts)} of")
+        assert "spot" not in ci.run("SHORTS LIST")
+        assert ci.run("SHORTS 99").startswith("error")
+        cv.short_cursor = -1
+        app._goto_next_short()
+        assert app.status.get().startswith("spot 1 of") and cv.short_cursor == 0
+    finally:
+        app.destroy()
+

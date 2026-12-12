@@ -3865,6 +3865,9 @@ class LayoutCanvas(tk.Canvas):
     #: short gap shows; sli_focus_only hides every other net's lines
     sli_focus = None
     sli_focus_only = False
+    #: Count SLIs: one SLI of the focus net, (x0, y0, x1, y1) -- only that
+    #: one is picked out; the net's other gaps draw as usual
+    sli_focus_seg = None
     SLI_FOCUS_COLOR = "#ff00ff"
     SLI_FOCUS_RING_PX = 9
     #: smallest area (um) Focus zooms to, so a short gap has context round it
@@ -3959,15 +3962,53 @@ class LayoutCanvas(tk.Canvas):
                                  dash=(4, 3) if long_ else None, tags=tag)
         if focus is not None:
             fc, r = self.SLI_FOCUS_COLOR, self.SLI_FOCUS_RING_PX
+            seg = self.sli_focus_seg
             for n in data.get("nets", []):
                 if n["net"] != focus:
                     continue
+                # a stale one-SLI pick (not on this net any more) picks out the whole net
+                if seg is not None and not any(self._same_sli(seg, s) for s in n["segments"]):
+                    seg = None
                 for (x0, y0, x1, y1) in n["segments"]:
                     p0, p1 = self.to_px(x0, y0), self.to_px(x1, y1)
+                    if seg is not None and not self._same_sli(seg, (x0, y0, x1, y1)):
+                        if not self.sli_focus_only:
+                            col = self.SLI_COLORS.get(self.sli_class(focus), "#ffe14d")
+                            self.create_line(p0[0], p0[1], p1[0], p1[1], fill=col,
+                                             width=self._wire_px(), tags=tag)
+                        continue
                     self.create_line(p0[0], p0[1], p1[0], p1[1], fill=fc, width=3, tags=tag)
                     for px, py in (p0, p1):
                         self.create_oval(px - r, py - r, px + r, py + r, outline=fc, width=2,
                                          tags=tag)
+
+    @staticmethod
+    def _same_sli(a, b, tol=2.0):
+        """Two SLIs (x0, y0, x1, y1) with the same ends, either way round."""
+        f = max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]), abs(a[3] - b[3]))
+        r = max(abs(a[0] - b[2]), abs(a[1] - b[3]), abs(a[2] - b[0]), abs(a[3] - b[1]))
+        return min(f, r) <= tol
+
+    def focus_sli(self, net, seg, zoom=True):
+        """Pick out one SLI -- ``seg`` (x0, y0, x1, y1) of ``net`` -- drawn
+        thick with its two ends ringed, and with ``zoom`` Zoom Window round
+        it (at least SLI_FOCUS_MIN_UM across, so a short one has context).
+        ``net`` None clears it. Turns the SLI on."""
+        self.sli_focus = net
+        self.sli_focus_seg = None if net is None else tuple(float(v) for v in seg)
+        if net is None:
+            self.redraw()
+            return
+        self.show_sli = True
+        if zoom:
+            x0, y0, x1, y1 = self.sli_focus_seg
+            m = self.SLI_FOCUS_MIN_UM
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            hw = max(abs(x1 - x0) / 2.0, m / 2.0)
+            hh = max(abs(y1 - y0) / 2.0, m / 2.0)
+            self.zoom_to_window(cx - hw, cy - hh, cx + hw, cy + hh, padding=0.25)
+        else:
+            self.redraw()
 
     def sli_unrouted(self):
         """The SLI data as it stands (worked out now if it isn't cached)."""
@@ -3983,6 +4024,7 @@ class LayoutCanvas(tk.Canvas):
         ``zoom``, Zoom Window round its unrouted connections. Turns the
         SLI on. Returns that net's SLI entry, or None."""
         self.sli_focus = net
+        self.sli_focus_seg = None
         if net is None:
             self.redraw()
             return None
@@ -4044,6 +4086,9 @@ class LayoutCanvas(tk.Canvas):
     #: Session.shorts_overlay()'s result, set by the App after every change
     #: (None / [] = nothing to show)
     short_highlight = None
+    #: the spot (index into shorts_window.short_points()) Go to Next Short,
+    #: Edit > Shorts... or SHORTS NEXT last went to
+    short_cursor = -1
     SHORT_HIGHLIGHT_COLOR = "#ff2020"
     SHORT_MARK_COLOR = "#ffff00"
 

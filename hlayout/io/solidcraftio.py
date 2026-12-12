@@ -45,7 +45,9 @@ SUBSTRATE_HEX = "#f7f7f2"
 #: already drawn from the corner -- a header model keeps (0, 0) there
 CORNER_SNAP_UM = 100.0
 GLAZE_HEX = "#38b85a"
-BOND_HEX = "#d4af37"             # gold wire
+DIELECTRIC_HEX = "#9fd3ff"       # printed dielectric: light blue
+BOND_HEX = "#d4af37"             # gold wire: substrate to header
+BOND_AL_HEX = "#c0c0c0"          # aluminium wire (silver): die to substrate
 #: wire bonds are drawn at least this thick (um) so they show -- a real
 #: 25-50 um wire is near invisible at module scale; 0 = true size
 BOND_DIAMETER_UM = 100.0
@@ -217,7 +219,8 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
         z = zt
         surf.append((geom, zt))
         lay = library.layers[n]
-        colour = GLAZE_HEX if n in glazes else _hex(F._rgb01(lay.color))
+        colour = (GLAZE_HEX if n in glazes else DIELECTRIC_HEX if n == diel
+                  else _hex(F._rgb01(lay.color)))
         name = _safe(f"{lay.name} L{n}")
         # off the substrate (a header pin): a post from the substrate's
         # underside -- the package base -- up to this film's top
@@ -325,7 +328,9 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
         if "height_um" in entry:
             h = _mm(float(entry["height_um"]))
         elif any(sh.layer in bond_layers for sh in c.shapes) or F._is_bare_die(library, cn):
-            h = _mm(DIE_HEIGHT_UM)               # a bare die (bonds in it or on the board)
+            # a bare die (bonds in it or on the board); transistors and
+            # diodes half an IC's height
+            h = _mm(F.die_height_um(library, cn, label))
         else:
             h = _mm(DEFAULT_COMPONENT_HEIGHT_UM)
         part_cmds.append(
@@ -349,7 +354,7 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
     if bond_layers:
         from shapely.geometry import Point
         segs = [s_ for n in sorted(bond_layers) for s_ in F._bond_segments(library, cell_name, n)]
-        colour = BOND_HEX
+        metals = F.bond_metals(library, cell_name, segs)
         bd = BOND_DIAMETER_UM if bond_diameter_um is None else float(bond_diameter_um)
 
         def bond_cmds(extra_tops=()):
@@ -369,39 +374,47 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
                         best = zt
                 return best
 
-            names = []
-            cmds = [{"command": "component.create",
-                     "params": {"name": "Wire bonds", "activate": True}}]
-            for k, (p0, p1, w) in enumerate(segs, 1):
-                z0, z1 = zat(*p0), zat(*p1)
-                dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-                L = math.hypot(dx, dy)
-                if L <= 0:
-                    continue
-                ux, uy = dx / L, dy / L
-                Lm = _mm(L)
-                top = max(z0, z1) + loop_h
-                sk = f"bond {k} path"
-                nm = f"Bond {k}"
-                cmds += [
-                    {"command": "sketch.create",
-                     "params": {"plane": {"origin": [_mm(p0[0]), _mm(p0[1]), round(z0, 5)],
-                                          "x_dir": [round(ux, 6), round(uy, 6), 0.0],
-                                          "y_dir": [0.0, 0.0, 1.0]}, "name": sk}},
-                    {"command": "sketch.arc.three_point",
-                     "params": {"start": [0.0, 0.0], "end": [Lm, round(z1 - z0, 5)],
-                                "through": [round(Lm / 2.0, 5), round(top - z0, 5)],
-                                "connect": False}},
-                    {"command": "sketch.finish", "params": {}},
-                    {"command": "solid.pipe",
-                     "params": {"path_sketch": sk, "path": ["a1"],
-                                "diameter": max(_mm(w), _mm(bd), 0.01), "operation": "new",
-                                "body_name": nm}},
-                ]
-                names.append(nm)
-            if not names:
+            out, count = [], 0
+            for metal, comp, colour in (("gold", "Gold wire bonds", BOND_HEX),
+                                        ("aluminium", "Aluminium wire bonds", BOND_AL_HEX)):
+                names = []
+                cmds = [{"command": "component.create",
+                         "params": {"name": comp, "activate": True}}]
+                for k, ((p0, p1, w), m) in enumerate(zip(segs, metals), 1):
+                    if m != metal:
+                        continue
+                    z0, z1 = zat(*p0), zat(*p1)
+                    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+                    L = math.hypot(dx, dy)
+                    if L <= 0:
+                        continue
+                    ux, uy = dx / L, dy / L
+                    Lm = _mm(L)
+                    top = max(z0, z1) + loop_h
+                    sk = f"bond {k} path"
+                    nm = f"Bond {k}"
+                    cmds += [
+                        {"command": "sketch.create",
+                         "params": {"plane": {"origin": [_mm(p0[0]), _mm(p0[1]), round(z0, 5)],
+                                              "x_dir": [round(ux, 6), round(uy, 6), 0.0],
+                                              "y_dir": [0.0, 0.0, 1.0]}, "name": sk}},
+                        {"command": "sketch.arc.three_point",
+                         "params": {"start": [0.0, 0.0], "end": [Lm, round(z1 - z0, 5)],
+                                    "through": [round(Lm / 2.0, 5), round(top - z0, 5)],
+                                    "connect": False}},
+                        {"command": "sketch.finish", "params": {}},
+                        {"command": "solid.pipe",
+                         "params": {"path_sketch": sk, "path": ["a1"],
+                                    "diameter": max(_mm(w), _mm(bd), 0.01), "operation": "new",
+                                    "body_name": nm}},
+                    ]
+                    names.append(nm)
+                if names:
+                    out += cmds + _close_component(comp, colour)
+                    count += len(names)
+            if not count:
                 return None, 0
-            return cmds + _close_component("Wire bonds", colour), len(names)
+            return out, count
 
         cmds, nb = bond_cmds()
         if cmds:

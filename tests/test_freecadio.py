@@ -347,7 +347,7 @@ def test_substrate_only_cell_is_not_a_component_and_bonds_probe_surfaces(tmp_pat
     src = open(path).read()
     compile(src, path, "exec")
     assert "# --- component SUBST" not in src
-    assert "_BONDS = [" in src and "_top_z(_x0, _y0" in src
+    assert "_BONDS_GOLD = [" in src and "_top_z(_x0, _y0" in src
 
 
 

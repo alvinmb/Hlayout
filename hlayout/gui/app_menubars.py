@@ -237,6 +237,9 @@ class MenuBarsMixin:
         editm.add_checkbutton(label="Highlight Shorts", variable=self.highlight_shorts_var,
                               command=self._toggle_highlight_shorts)
         editm.add_command(label="Go to Next Short", command=self._goto_next_short)
+        editm.add_command(label="Shorts...",
+                          command=lambda: __import__("hlayout.gui.shorts_window",
+                                                     fromlist=["x"]).open_shorts_window(self))
         editm.add_separator()
         editm.add_command(label="Rotate 90°", command=self._rotate_selected, accelerator="R")
         editm.add_command(label="Copy...", command=self._copy_selected)
@@ -329,13 +332,16 @@ class MenuBarsMixin:
         helpm.add_separator()
         helpm.add_command(label="About HLayout", command=self.show_about)
 
-        self.bind("<Control-n>", lambda e: self.new_library())
-        self.bind("<Control-o>", lambda e: self.open_gds())
-        self.bind("<Control-s>", lambda e: self.save_gds())
+        # Each letter shortcut is bound in both cases: with Caps Lock on,
+        # Tk reports Ctrl+Z as <Control-Z>, which <Control-z> doesn't
+        # match, so Undo (and the rest) silently did nothing. The
+        # Shift forms (<Control-Shift-S>, <Control-Shift-Z>) are more
+        # specific, so they still win when Shift is held.
+        for key, fn in (("n", self.new_library), ("o", self.open_gds), ("s", self.save_gds),
+                        ("p", self.print_current_view), ("z", self._undo), ("y", self._redo)):
+            self.bind(f"<Control-{key}>", lambda e, fn=fn: fn())
+            self.bind(f"<Control-{key.upper()}>", lambda e, fn=fn: fn())
         self.bind("<Control-Shift-S>", lambda e: self.save_as_gds())
-        self.bind("<Control-p>", lambda e: self.print_current_view())
-        self.bind("<Control-z>", lambda e: self._undo())
-        self.bind("<Control-y>", lambda e: self._redo())
         self.bind("<F5>", lambda e: self.recalc_sli())
         self.bind("<Control-Shift-Z>", lambda e: self._redo())
         self.bind("f", lambda e: self.canvas.fit_view())

@@ -1234,7 +1234,7 @@ class App(
         self.session.clear_undo_history()
         self._update_undo_redo_menu_state()
         self._shorts_seen = self._shorts_sig = None     # its shorts aren't an edit's
-        self._short_cursor = -1
+        self._short_cursor = self.canvas.short_cursor = -1
         self.current_path = None
         self.canvas.library = self.session.library
         self.canvas.set_cell(self.session.current_cell_name)
@@ -1264,7 +1264,7 @@ class App(
         self.session.clear_undo_history()
         self._update_undo_redo_menu_state()
         self._shorts_seen = self._shorts_sig = None     # its shorts aren't an edit's
-        self._short_cursor = -1
+        self._short_cursor = self.canvas.short_cursor = -1
         self.current_path = path
         self.canvas.library = lib
         self.canvas.set_cell(lib.top_cell_name)
@@ -1776,8 +1776,10 @@ class App(
                         if self.highlight_shorts else "short highlight off")
 
     def _goto_next_short(self):
-        """Edit > Go to Next Short: centre the view on the next short's
-        meeting point (zoomed to its copper), and say which nets."""
+        """Edit > Go to Next Short: zoom to the next place where a short's
+        nets meet -- every spot of every short in turn (the same list as
+        Edit > Shorts... and SHORTS NEXT) -- and say which nets."""
+        from .shorts_window import goto_point, point_text, short_points
         name = self.session.current_cell_name
         try:
             ov = self.session.shorts_overlay(cell_name=name) if name else []
@@ -1792,20 +1794,14 @@ class App(
             var = getattr(self, "highlight_shorts_var", None)
             if var is not None:
                 var.set(True)
-        self._short_cursor = (self._short_cursor + 1) % len(ov)
-        x = ov[self._short_cursor]
-        at = x.get("at") or []
-        if at:
-            cx, cy = at[0]
-            h = 1500
-            self.canvas.zoom_to_window(cx - h, cy - h, cx + h, cy + h)
-        elif x.get("pieces"):
-            from shapely.ops import unary_union
-            b = unary_union([g for _l, g in x["pieces"]]).bounds
-            self.canvas.zoom_to_window(*b)
+        pts = short_points(ov)
+        i = (getattr(self.canvas, "short_cursor", -1) + 1) % len(pts)
+        self.canvas.short_cursor = self._short_cursor = i
+        p = pts[i]
+        goto_point(self.canvas, p, ov[p["short"] - 1].get("pieces"))
         self._shorts_sig = None
         self.refresh_all()
-        self.status.set(f"short {self._short_cursor + 1} of {len(ov)}: {self._short_text(x)}")
+        self.status.set(f"spot {i + 1} of {len(pts)} -- {point_text(p)}")
 
     def _watch_bonds(self):
         """After every change: a wire bond that has just broken (its finger

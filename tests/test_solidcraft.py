@@ -335,3 +335,96 @@ def test_bonds_are_gold_and_thick_enough_to_see(tmp_path):
     assert thin[0]["params"]["diameter"] == 0.025
     txt = open(write_freecad_macro(lib, "TOP", str(tmp_path / "m.FCMacro"))).read()
     assert "0.05000)," in txt and "(0.8310,0.6860,0.2160)" in txt
+
+
+def _die_lib(label, pads=3):
+    """TOP with one die (``pads`` pads on die-pad layer 58) placed as ``label``."""
+    from hlayout.core.library import Library
+    from hlayout.io.techfile import load_bond_rules, save_bond_rules, save_layer_thickness
+    lib = Library("t")
+    top = lib.new_cell("TOP")
+    lib.layers.set_style(1, name="Substrate", fill=True, visible=True)
+    top.add_rectangle(1, 0, 0, 20000, 10000)
+    die = lib.new_cell("DIE_Y")
+    die.add_rectangle(20, -700, -700, 700, 700)
+    for i in range(pads):
+        die.add_rectangle(58, -600 + i * 120, -50, -520 + i * 120, 50, pin=str(i + 1))
+    top.add_sref("DIE_Y", (10000, 5000), label=label)
+    br = load_bond_rules(lib)
+    br.update(die_pad_layers=[58])
+    save_bond_rules(lib, br)
+    save_layer_thickness(lib, {1: 635})
+    return lib
+
+
+@pytest.mark.parametrize("label,pads,height", [
+    ("Q1", 3, 0.25), ("D4", 2, 0.25), ("CR2", 2, 0.25), ("Z1", 2, 0.25),
+    ("U1", 3, 0.5), ("U2", 14, 0.5), ("", 3, 0.25), ("", 8, 0.5)])
+def test_transistor_and_diode_dies_are_half_an_ic_die_high(tmp_path, label, pads, height):
+    """3D: a transistor or diode die (ref des Q/D/CR/Z..., or no ref des
+    and 3 pads or fewer) is half the IC die height, in both exports."""
+    from hlayout.io.freecadio import DIE_HEIGHT_UM, write_freecad_macro
+    lib = _die_lib(label, pads)
+    boxes = {c["params"]["body_name"]: c["params"] for b in S.build_batches(lib, "TOP")
+             for c in b[1] if c["command"] == "solid.box"}
+    box = boxes[label or "DIE_Y_1"]
+    assert box["height"] == pytest.approx(height)
+    txt = open(write_freecad_macro(lib, "TOP", str(tmp_path / "m.FCMacro"))).read()
+    assert f"# --- component DIE_Y (extrude {height:.4f} mm)" in txt
+    assert DIE_HEIGHT_UM == 500.0
+
+
+def test_bond_metals_gold_to_header_aluminium_from_die(tmp_path):
+    """Wire bond colours: a bond with an end on a die pad (die to
+    substrate) is aluminium; substrate to header pin is gold -- even on
+    one shared bond layer, and a header's pins on a pad layer don't count
+    as die pads."""
+    from hlayout.io.freecadio import BOND_AL_RGB, bond_metals, write_freecad_macro, _bond_segments
+    lib = _die_lib("Q1", 3)
+    lib.layers.set_style(59, name="Chip_wire_Bond", fill=True, visible=True)
+    pkg = lib.new_cell("20_PIN_pkg")
+    pkg.add_rectangle(61, -2000, -2000, 22000, 12000)
+    pin = lib.new_cell("PIN")
+    pin.add_rectangle(58, -300, -300, 300, 300)
+    r = pkg.add_sref("PIN", (1000, -1000))
+    r.pin = "1"
+    top = lib.cells["TOP"]
+    top.add_sref("20_PIN_pkg", (0, 0))
+    top.add_rectangle(3, 7000, 4000, 7400, 4400)
+    top.add_path(59, [(9440, 5000), (7200, 4200)], 25)     # Q1 pad 1 -> substrate
+    top.add_path(59, [(1000, -1000), (7200, 4300)], 25)    # header pin -> substrate
+    segs = _bond_segments(lib, "TOP", 59)
+    assert bond_metals(lib, "TOP", segs) == ["aluminium", "gold"]
+    txt = open(write_freecad_macro(lib, "TOP", str(tmp_path / "m.FCMacro"))).read()
+    assert "_add('wire_bonds_gold'" in txt and "_add('wire_bonds_aluminium'" in txt
+    assert f"{BOND_AL_RGB[0]:.4f}" in txt.split("_add('wire_bonds_aluminium'")[1]
+    comps = [c["params"]["name"] for b in S.build_batches(lib, "TOP") for c in b[1]
+             if c["command"] == "component.create"]
+    assert "Gold wire bonds" in comps and "Aluminium wire bonds" in comps
+
+
+def test_dielectric_is_light_blue(tmp_path):
+    """3D: the printed dielectric is light blue in both exports, whatever
+    its canvas colour."""
+    from hlayout.io.freecadio import _DIELECTRIC_RGB, dielectric_layer, write_freecad_macro
+    from hlayout.io.techfile import (load_dielectric_rules, save_dielectric_rules,
+                                     save_layer_thickness)
+    s = _hybrid()
+    lib = s.library
+    rules = load_dielectric_rules(lib)
+    rules["layer"] = 7
+    save_dielectric_rules(lib, rules)
+    d = dielectric_layer(lib)
+    assert d == 7
+    lib.layers[d].color = "#ff0000"
+    s.use_cell("TOP")
+    s.cell.add_rectangle(d, -3000, -1000, 3000, 1000, datatype=1)
+    th = {"3": 12, "57": 635, str(d): 40}
+    save_layer_thickness(lib, th)
+    looks = [c["params"]["color"] for b in S.build_batches(lib, "TOP") for c in b[1]
+             if c["command"] == "appearance.assign" and f"L{d}" in str(c["params"])]
+    assert looks and all(c.lower() == S.DIELECTRIC_HEX for c in looks)
+    txt = open(write_freecad_macro(lib, "TOP", str(tmp_path / "m.FCMacro"))).read()
+    block = txt.split(f"# --- layer {d} ")[1].split("# --- ")[0]
+    assert f"{_DIELECTRIC_RGB[0]}" in block or f"{_DIELECTRIC_RGB[0]:.4f}" in block
+

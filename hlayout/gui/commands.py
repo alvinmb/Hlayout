@@ -338,8 +338,12 @@ Attached libraries:
     RESCROSS                           tracks that run through or under a printed resistor
                                        (its ink / glaze), which the router keeps out of.
                                        Session.resistor_crossings()
-    SHORTS                             copper joining two or more named nets (a short
+    SHORTS [NEXT|PREV|<n>|LIST]        copper joining two or more named nets (a short
                                        circuit spacing DRC can't see) and where they meet.
+                                       No argument: list them and go to the first spot
+                                       where nets meet; NEXT / PREV step through every
+                                       spot of every short, <n> goes to spot n, LIST
+                                       only lists. Also Edit > Shorts... and
                                        Session.find_shorts()
     RIPUP <x1,y1> <x2,y2> [route=0|1] [tol=<dbu>]
                                        rip up the track between two points of one net
@@ -3140,15 +3144,41 @@ class CommandInterpreter:
                             for r, hs in sorted(refs.items())))
 
     def _cmd_shorts(self, args):
-        """SHORTS -- copper joining two or more named nets, and where."""
-        shorts = self.session.find_shorts()
+        """SHORTS [NEXT|PREV|<n>|LIST] -- copper joining two or more named
+        nets, and where; with a canvas, go to each spot where nets meet."""
+        from .shorts_window import goto_point, point_text, short_points
+        usage = "usage: SHORTS [NEXT|PREV|<n>|LIST]"
+        sub = args[0].upper() if args else ""
+        if sub and sub not in ("NEXT", "PREV", "LIST") and not sub.isdigit():
+            raise CommandError(usage)
+        shorts = self.session.shorts_overlay()
         if not shorts:
             return "no shorts: no copper joins two named nets"
+        pts = short_points(shorts)
         lines = []
         for x in shorts:
             where = ", ".join(f"{a},{b}" for a, b in x["at"][:4])
             lines.append(f"{' + '.join(x['nets'])}" + (f" meet at {where}" if where else ""))
-        return f"{len(shorts)} short(s): " + "; ".join(lines)
+        listing = f"{len(shorts)} short(s): " + "; ".join(lines)
+        view = self.view
+        if sub == "LIST" or view is None:
+            return listing
+        cur = getattr(view, "short_cursor", -1)
+        if sub == "NEXT":
+            i = (cur + 1) % len(pts)
+        elif sub == "PREV":
+            i = (cur - 1) % len(pts) if cur >= 0 else len(pts) - 1
+        elif sub.isdigit():
+            i = int(sub) - 1
+            if not 0 <= i < len(pts):
+                raise CommandError(f"spot {sub}: there are {len(pts)} (1..{len(pts)})")
+        else:
+            i = 0
+        p = pts[i]
+        view.short_cursor = i
+        goto_point(view, p, shorts[p["short"] - 1].get("pieces"))
+        text = f"spot {i + 1} of {len(pts)} -- {point_text(p)}"
+        return text if sub else listing + "\n" + text + "  (SHORTS NEXT for the next)"
 
     def _cmd_ripup(self, args):
         """RIPUP <x1,y1> <x2,y2> [route=0|1] [tol=<dbu>] -- rip up the track

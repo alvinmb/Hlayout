@@ -34,6 +34,7 @@ the mask ops / DRC / auto-router this shares code with).
 """
 import math
 import os
+import re
 from typing import Optional
 
 from ..core.errors import LayoutError
@@ -96,6 +97,8 @@ _GLAZE_TRANSPARENCY = 55
 #: The printed dielectric is partly see-through, so the 1st-conductor track a
 #: crossover passes over still shows under it (transparency %).
 _DIELECTRIC_TRANSPARENCY = 40
+#: ... and light blue, whatever the layer's own canvas colour (#9fd3ff)
+_DIELECTRIC_RGB = (0.624, 0.827, 1.0)
 
 
 def dielectric_layer(library):
@@ -513,14 +516,21 @@ def _rest_z(surf_geoms, x0, y0, x1, y1):
     return best
 
 
-#: wire bonds: gold, and drawn at least this thick (um) so they show -- a
+#: wire bonds: gold from the substrate to the header, aluminium from a
+#: die to the substrate (see bond_metals()); drawn at least this thick
+#: (um) so they show -- a
 #: real 25-50 um wire is near invisible at module scale; 0 = true size
-BOND_RGB = (0.831, 0.686, 0.216)
+BOND_RGB = (0.831, 0.686, 0.216)              # gold
+BOND_AL_RGB = (0.753, 0.753, 0.753)           # aluminium: silver (#c0c0c0)
+_PACKAGE_NAME = re.compile(r"(?i)pkg|package|kovar|header")
 BOND_DIAMETER_UM = 100.0
 
 #: a bare chip-and-wire die (pads on a die-pad layer, or its own wire
 #: bonds) with no height of its own in the component models
 DIE_HEIGHT_UM = 500.0
+#: a transistor or diode die: half an IC die's thickness
+DISCRETE_DIE_HEIGHT_UM = DIE_HEIGHT_UM / 2.0
+_DISCRETE_REF = re.compile(r"(?i)^(Q|D|CR|Z|ZD|TR|VD|VT)\d")
 #: an enclosing package (header) the substrate sits on: its base depth
 PACKAGE_BASE_UM = 500.0
 #: a package cell whose body corner is this close to its origin (um) is
@@ -561,6 +571,101 @@ def _is_bare_die(library, cell_name) -> bool:
             return True
         return any(walk(r.cell_name, depth + 1) for r in c.srefs)
     return walk(cell_name)
+
+
+def _die_pad_count(library, cell_name) -> int:
+    pads = isolated_pad_layers(library)
+
+    def walk(name, depth=0):
+        c = library.cells.get(name)
+        if c is None or depth > 8:
+            return 0
+        return (sum(1 for sh in c.shapes if sh.layer in pads)
+                + sum(walk(r.cell_name, depth + 1) for r in c.srefs))
+    return walk(cell_name) if pads else 0
+
+
+def is_discrete_die(library, cell_name, label: str = "") -> bool:
+    """A transistor or diode die: its ref des is Q/D/CR/Z/ZD/TR/VD/VT<n>;
+    with no ref des, a die with 3 pads or fewer."""
+    label = (label or "").strip()
+    if label:
+        return bool(_DISCRETE_REF.match(label))
+    return 0 < _die_pad_count(library, cell_name) <= 3
+
+
+def die_height_um(library, cell_name, label: str = "") -> float:
+    """3D height of a bare die: DIE_HEIGHT_UM for an IC, half that
+    (DISCRETE_DIE_HEIGHT_UM) for a transistor or diode."""
+    return DISCRETE_DIE_HEIGHT_UM if is_discrete_die(library, cell_name, label) else DIE_HEIGHT_UM
+
+
+def _die_pad_union(library, cell_name):
+    """Every die pad under ``cell_name`` (world DBU, one shapely geometry):
+    the die-pad-layer shapes of the placed bare dies -- not of a package
+    or header, whose pins can share a pad layer. None if there are none."""
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+    pads = isolated_pad_layers(library)
+    if not pads or cell_name not in library.cells:
+        return None
+    sub = None
+    try:
+        g = unary_union([layer_to_shapely_flattened(library, library.cells[cell_name], n)
+                         for n in substrate_layers(library)])
+        sub = None if g.is_empty else g.bounds
+    except Exception:
+        sub = None
+    out = []
+
+    def pad_shapes(name, xf, depth):
+        c = library.cells.get(name)
+        if c is None or depth > _MAX_DEPTH:
+            return
+        for sh in c.shapes:
+            if sh.layer in pads:
+                x0, y0, x1, y1 = sh.bbox()
+                cs = [xf(p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+                out.append(_box(min(p[0] for p in cs), min(p[1] for p in cs),
+                                max(p[0] for p in cs), max(p[1] for p in cs)))
+        for ref in list(c.srefs) + expand_arefs_to_srefs(c.arefs):
+            pad_shapes(ref.cell_name, chain_transform(xf, ref), depth + 1)
+
+    def walk(name, xf, depth):
+        c = library.cells.get(name)
+        if c is None or depth > _MAX_DEPTH:
+            return
+        for ref in list(c.srefs) + expand_arefs_to_srefs(c.arefs):
+            cxf = chain_transform(xf, ref)
+            if _is_bare_die(library, ref.cell_name):
+                if _PACKAGE_NAME.search(ref.cell_name):
+                    continue
+                bb = _cell_bbox_dbu(library, ref.cell_name)
+                if sub is not None and bb is not None:
+                    cs = [cxf(p) for p in ((bb[0], bb[1]), (bb[2], bb[3]))]
+                    if (min(p[0] for p in cs) <= sub[0] and min(p[1] for p in cs) <= sub[1]
+                            and max(p[0] for p in cs) >= sub[2]
+                            and max(p[1] for p in cs) >= sub[3]):
+                        continue                   # encloses the substrate: a header
+                pad_shapes(ref.cell_name, cxf, depth + 1)
+            else:
+                walk(ref.cell_name, cxf, depth + 1)
+
+    walk(cell_name, lambda p: p, 0)
+    return unary_union(out).buffer(1.0) if out else None
+
+
+def bond_metals(library, cell_name, segs) -> list:
+    """"aluminium" or "gold" for each bond in ``segs`` [((x0, y0), (x1, y1),
+    w), ...]: a bond with an end on a die pad (chip to substrate) is
+    aluminium; every other bond (substrate to header, jumpers) is gold."""
+    from shapely.geometry import Point
+    dies = _die_pad_union(library, cell_name)
+    out = []
+    for p0, p1, _w in segs:
+        on_die = dies is not None and (dies.intersects(Point(p0)) or dies.intersects(Point(p1)))
+        out.append("aluminium" if on_die else "gold")
+    return out
 
 
 def _carries_bonds(library, cell_name, bond_layers) -> bool:
@@ -717,6 +822,8 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
         surf_geoms.append((geom, zt))
         if n in glazes:
             rgb = _GLAZE_RGB
+        elif n == diel:
+            rgb = _DIELECTRIC_RGB
         elif pad_rgb is not None and n in pad_layers:
             rgb = pad_rgb
         else:
@@ -865,7 +972,9 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
         if "height_um" in entry:
             h_mm = _mm(float(entry["height_um"]))
         elif _carries_bonds(library, cn, bond_layers) or _is_bare_die(library, cn):
-            h_mm = _mm(DIE_HEIGHT_UM)            # a bare die (bonds drawn in it or on the board)
+            # a bare die (bonds drawn in it or on the board); transistors
+            # and diodes half an IC's height
+            h_mm = _mm(die_height_um(library, cn, label))
         else:
             h_mm = _mm(DEFAULT_COMPONENT_HEIGHT_UM)
         lines.append(f"# --- component {cn} (extrude {h_mm:.4f} mm) ---")
@@ -881,25 +990,34 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
     if bond_layers:
         segs = [s_ for n in sorted(bond_layers) for s_ in _bond_segments(library, cell_name, n)]
         if segs:
-            lines.append(f"# --- wire bonds (layers {sorted(bond_layers)}) ---")
-            lines.append("_BONDS = [")
-            for (p0, p1, w) in segs:
-                (x0, y0), (x1b, y1b) = p0, p1
-                bd = BOND_DIAMETER_UM if bond_diameter_um is None else float(bond_diameter_um)
-                r_mm = max(_mm(w) / 2.0, _mm(bd) / 2.0, 0.005)
-                lines.append(f"    ({_mm(x0):.5f}, {_mm(y0):.5f}, {_mm(x1b):.5f}, "
-                             f"{_mm(y1b):.5f}, {r_mm:.5f}),")
-            lines.append("]")
-            lines.append("_bw = []")
-            lines.append("for _x0, _y0, _x1, _y1, _r in _BONDS:")
-            lines.append("    _z0 = _top_z(_x0, _y0, default=0.0)")
-            lines.append("    _z1 = _top_z(_x1, _y1, default=0.0)")
-            lines.append(f"    _za = max(_z0, _z1) + {loop_h_mm:.5f}")
-            lines.append("    _bw.append(_bondwire(V(_x0, _y0, _z0), "
+            lines.append(f"# --- wire bonds (layers {sorted(bond_layers)}): "
+                         "gold substrate to header, aluminium die to substrate ---")
+            metals = bond_metals(library, cell_name, segs)
+            bd = BOND_DIAMETER_UM if bond_diameter_um is None else float(bond_diameter_um)
+            lines.append("def _bonds(_list):")
+            lines.append("    _bw = []")
+            lines.append("    for _x0, _y0, _x1, _y1, _r in _list:")
+            lines.append("        _z0 = _top_z(_x0, _y0, default=0.0)")
+            lines.append("        _z1 = _top_z(_x1, _y1, default=0.0)")
+            lines.append(f"        _za = max(_z0, _z1) + {loop_h_mm:.5f}")
+            lines.append("        _bw.append(_bondwire(V(_x0, _y0, _z0), "
                          "V((_x0 + _x1) / 2.0, (_y0 + _y1) / 2.0, _za), V(_x1, _y1, _z1), _r))")
-            rgb = BOND_RGB
-            lines.append(f"_add('wire_bonds', _fuse(_bw), "
-                         f"({rgb[0]:.4f},{rgb[1]:.4f},{rgb[2]:.4f}))")
+            lines.append("    return _bw")
+            for metal, obj, rgb in (("gold", "wire_bonds_gold", BOND_RGB),
+                                    ("aluminium", "wire_bonds_aluminium", BOND_AL_RGB)):
+                mine = [s_ for s_, m in zip(segs, metals) if m == metal]
+                if not mine:
+                    continue
+                var = "_BONDS_" + metal.upper()
+                lines.append(f"{var} = [")
+                for (p0, p1, w) in mine:
+                    (x0, y0), (x1b, y1b) = p0, p1
+                    r_mm = max(_mm(w) / 2.0, _mm(bd) / 2.0, 0.005)
+                    lines.append(f"    ({_mm(x0):.5f}, {_mm(y0):.5f}, {_mm(x1b):.5f}, "
+                                 f"{_mm(y1b):.5f}, {r_mm:.5f}),")
+                lines.append("]")
+                lines.append(f"_add({obj!r}, _fuse(_bonds({var})), "
+                             f"({rgb[0]:.4f},{rgb[1]:.4f},{rgb[2]:.4f}))")
             n_solids += len(segs)
 
     if n_solids == 0 and n_comp == 0:
