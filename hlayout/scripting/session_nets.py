@@ -300,6 +300,67 @@ class NetsMixin:
             self.net_highlight = None
             self._notify()
 
+    def check_schematic(self, path: Optional[str] = None,
+                        cell_name: Optional[str] = None) -> list:
+        """The schematic is the single source of truth: compare the layout
+        with the schematic's netlist (``path``, default the one Read Netlist
+        last read) and return every difference -- [{"kind", "message",
+        "at", "box"}], kinds PART MISSING, EXTRA PART, SHORT, OPEN, WRONG
+        NET NAME, HEADER PIN, RESISTOR VALUE (scripting.schematic_check).
+        The same check runs in DRC as a SCHEMATIC rule."""
+        from .schematic_check import check
+        return check(self, cell_name=cell_name, path=path)
+
+    def schematic_states(self, path: Optional[str] = None,
+                         cell_name: Optional[str] = None) -> dict:
+        """{ref: state} of every schematic part in the layout -- unplaced,
+        placed, wrong (placed with another cell than the cell map gives),
+        cant (no cell for it), header (the package, never placed) --
+        against the netlist ``path`` (default: the last one read).
+        scripting.schematic_place; Tools > Schematic Placement shows it."""
+        from . import schematic_place as sp
+        nl, p = sp.load_netlist(self, path)
+        return sp.states(self, sp.parts(self, nl, p), cell_name)
+
+    def place_from_schematic(self, ref: str, at=None, path: Optional[str] = None,
+                             cell_name: Optional[str] = None, grid: int = 10):
+        """Place schematic part ``ref`` near the parts it connects to (the
+        centroid of their pins and its header pins' I/O pads, nearest free
+        spot), or with nothing of it placed at ``at``. A printed resistor
+        is built from its design. One undo step. Returns the sref, or None
+        when it has no placed connections and no ``at``."""
+        from . import schematic_place as sp
+        nl, p = sp.load_netlist(self, path)
+        return sp.place_near(self, ref, nl, sp.parts(self, nl, p), cell_name=cell_name,
+                             at=at, path=p, grid=grid)
+
+    def align_contacts(self, cell_name: Optional[str] = None, dry_run: bool = False,
+                       max_shift: Optional[float] = None) -> dict:
+        """Centre every crossover contact / via on the tracks that end on it
+        (scripting.crossover.align_contacts): a contact a few um out of line
+        with its track leaves a thin step of copper. One undo step. Returns
+        {"aligned": [(x, y, dx, dy)], "left": [(x, y, why)]}."""
+        from .crossover import align_contacts
+        return align_contacts(self, cell_name=cell_name, dry_run=dry_run, max_shift=max_shift)
+
+    def remove_leftovers(self, cell_name: Optional[str] = None, dry_run: bool = False) -> dict:
+        """Take out what deleted bonds and crossovers left behind: bond balls
+        with no wire, bond fingers / lands no bond or track uses, crossover
+        contact squares with no 2nd-conductor track, and dielectric strips
+        with no 2nd conductor over them (scripting.orphans). One undo step.
+        Returns {"balls", "fingers", "contacts", "strips"}: counts (with
+        ``dry_run``, found but left in place)."""
+        from .orphans import find_leftovers, remove_leftovers
+        name = cell_name or self.current_cell_name
+        if name is None:
+            raise LayoutError("no current cell")
+        if dry_run:
+            return {k: len(v) for k, v in find_leftovers(self.library, name).items()}
+        with self._batch():
+            n = remove_leftovers(self.library, name)
+        self._notify()
+        return n
+
     def shorts_overlay(self, cell_name: Optional[str] = None, shorts=None) -> list:
         """What Highlight Shorts draws: one dict per short circuit --
         {"nets", "pins", "at", "where", "pieces", "cell_name"}, ``pieces``

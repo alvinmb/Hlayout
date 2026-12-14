@@ -132,6 +132,231 @@ def _open_ends(session, name, a, b, la, tol) -> dict:
             "length": 0}
 
 
+def _snap_onto_copper(session, cell, layer, p, size):
+    """Where a contact / land ``size`` across should go for a click at
+    ``p`` on ``layer``'s copper: on a track (the cell's own Paths), its
+    centre line -- its end, when the click is that close to it; on a pad
+    or other copper, the nearest place the square lies wholly on it (the
+    pad's centre when the square is bigger than the pad)."""
+    px, py = float(p[0]), float(p[1])
+    best = None
+    for sh in cell.shapes:
+        if not isinstance(sh, Path) or sh.layer != layer or getattr(sh, "pin", "") \
+                or len(sh.points) < 2:
+            continue
+        r = sh.width / 2.0
+        pts = [(float(x), float(y)) for x, y in sh.points]
+        for i in range(1, len(pts)):
+            (x0, y0), (x1, y1) = pts[i - 1], pts[i]
+            dx, dy = x1 - x0, y1 - y0
+            L2 = dx * dx + dy * dy
+            u = 0.0 if L2 <= 0 else max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / L2))
+            q = (x0 + u * dx, y0 + u * dy)
+            d = math.hypot(px - q[0], py - q[1])
+            if d <= r + 1 and (best is None or d < best[0]):
+                best = (d, q, pts, r)
+    if best is not None:
+        _d, q, pts, r = best
+        for e in (pts[0], pts[-1]):
+            if math.hypot(q[0] - e[0], q[1] - e[1]) <= size / 2.0 + r:
+                return e                       # at the track's end: on it
+        return q
+    try:
+        from ..core.maskops import layer_to_shapely_flattened
+        geom = layer_to_shapely_flattened(session.library, cell, layer)
+    except Exception:
+        return (px, py)
+    pt = Point(px, py)
+    piece = next((g for g in getattr(geom, "geoms", [geom]) if g.buffer(1).contains(pt)), None)
+    if piece is None:
+        return (px, py)
+    h = size / 2.0
+    core = piece.buffer(-h, join_style="mitre")
+    if core.is_empty:                          # smaller than the square: its centre
+        c = piece.centroid
+        return (c.x, c.y)
+    if core.buffer(0.5).contains(pt):
+        return (px, py)
+    from shapely.ops import nearest_points
+    q = nearest_points(core, pt)[0]
+    return (q.x, q.y)
+
+
+def align_contacts(session, cell_name: Optional[str] = None, dry_run: bool = False,
+                   max_shift: Optional[float] = None) -> dict:
+    """Centre every crossover contact / via (a small square on both
+    conductors) on the tracks that end on it, so no thin step of copper is
+    left where a square sits a few um out of line with its track.
+
+    A track arriving along Y fixes the contact's X, one along X fixes its
+    Y; the bridge (2nd conductor) decides where both do. The squares (and a
+    via window under them) move there and each track end slides along its
+    own line onto the new centre -- nothing bends. A 1st-conductor track
+    arriving in line with the bridge but a little to one side has its last
+    leg slid across onto the bridge's line when the leg before it is square
+    to it (that leg just gets a little longer or shorter), and only when
+    the moved copper keeps its distance from everything else. Anything
+    else (a slanted end, two tracks that disagree, a move over
+    ``max_shift`` -- default a quarter of the square) is left and listed.
+    One undo step. Returns {"aligned": [(x, y, dx, dy)], "left": [(x, y, why)]}."""
+    from ..io.techfile import dielectric_layer_number
+    name = cell_name or session.current_cell_name
+    if name is None:
+        raise LayoutError("no current cell")
+    cell = session.library.get_cell(name)
+    la, lb = session._route_layers()
+    diel = dielectric_layer_number(session.library)
+    try:
+        R, _H = _rules(session)
+        clr = float(R.get("clearance", 300) or 300)
+    except Exception:
+        clr = 300.0
+    aligned, left, moves = [], [], []
+    paths = [s for s in cell.shapes if isinstance(s, Path) and s.layer in (la, lb)
+             and not getattr(s, "pin", "") and len(s.points) >= 2]
+    squares = {}
+    for s in cell.shapes:
+        if _small_land(s, (la, lb)) and isinstance(s, Rectangle):
+            squares.setdefault(tuple(s.bbox()), []).append(s)
+
+    def axis(e, n):
+        return "y" if e[0] == n[0] else ("x" if e[1] == n[1] else None)
+
+    def slide_ok(pth, idx, d, sq):
+        """Can ``pth``'s end leg (at ``idx``) slide sideways by ``d``
+        ((dx, dy), across the leg)? The leg before it must be square to it,
+        nothing else may join at that corner, and the moved leg must keep
+        its distance from other copper on the layer."""
+        pts = list(pth.points)
+        if len(pts) < 3:
+            return None
+        k0, k1, k2 = (0, 1, 2) if idx == 0 else (-1, -2, -3)
+        e, c, b = pts[k0], pts[k1], pts[k2]
+        ax = axis(e, c)
+        if ax is None or axis(c, b) is None or axis(c, b) == ax:
+            return None
+        ne, nc = (e[0] + d[0], e[1] + d[1]), (c[0] + d[0], c[1] + d[1])
+        r = pth.width / 2.0
+        own = {id(pth)} | {id(s) for s in sq}
+        others = []
+        for s in cell.shapes:
+            if s.layer != pth.layer or id(s) in own:
+                continue
+            g = shape_to_shapely(s)
+            if g is not None and not g.is_empty:
+                others.append(g)
+        # a T-join at the corner would come loose
+        if any(g.distance(Point(c)) <= r + 1 for g in others):
+            return None
+        old = LineString([e, c]).buffer(r)
+        newg = LineString([ne, nc]).buffer(r)
+        for g in others:
+            d_new, d_old = g.distance(newg), g.distance(old)
+            if d_new < min(d_old, clr) - 0.5:
+                return None
+        pts[k0], pts[k1] = ne, nc
+        return pts
+
+    for bbox, sq in squares.items():
+        if {s.layer for s in sq} != {la, lb}:
+            continue                                    # not a contact pair
+        x0, y0, x1, y1 = bbox
+        cx, cy, hs = (x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0
+        ends = []
+        for pth in paths:
+            for idx, nb in ((0, 1), (-1, -2)):
+                e = pth.points[idx]
+                if x0 - 1 <= e[0] <= x1 + 1 and y0 - 1 <= e[1] <= y1 + 1:
+                    ends.append((pth, idx, pth.points[nb]))
+        if not ends:
+            continue
+        # a track that runs past the centre and doubles back onto it (drawn
+        # by hand) pokes out of the square: its last, folded-back leg goes
+        folds = []
+        for pth, idx, _n in ends:
+            pts = pth.points
+            if len(pts) >= 3:
+                k0, k1, k2 = (0, 1, 2) if idx == 0 else (-1, -2, -3)
+                e, c, b = pts[k0], pts[k1], pts[k2]
+                v1, v2 = (c[0] - e[0], c[1] - e[1]), (b[0] - c[0], b[1] - c[1])
+                if v1[0] * v2[1] - v1[1] * v2[0] == 0 and v1[0] * v2[0] + v1[1] * v2[1] < 0:
+                    folds.append((pth, idx))
+        ends = [(p_, i_, (p_.points[2] if i_ == 0 else p_.points[-3])
+                 if (p_, i_) in folds else n_) for p_, i_, n_ in ends]
+        why = None
+        fix = {}                                        # axis -> coordinate
+        # the bridge first: it decides
+        for pth, idx, n in sorted(ends, key=lambda t: t[0].layer != lb):
+            e = pth.points[idx]
+            ax = axis(e, n)
+            if ax is None:
+                why = "a slanted track ends on it"
+                break
+            key, val = ("x", e[0]) if ax == "y" else ("y", e[1])
+            if key not in fix:
+                fix[key] = val
+        if why:
+            left.append((round(cx), round(cy), why))
+            continue
+        tx, ty = fix.get("x", cx), fix.get("y", cy)
+        slides, end_moves = [], []
+        for pth, idx, n in ends:
+            e = pth.points[idx]
+            ax = axis(e, n)
+            off = (tx - e[0], 0.0) if ax == "y" else (0.0, ty - e[1])
+            if abs(off[0]) > 0.5 or abs(off[1]) > 0.5:
+                # out of line with the bridge: slide its last leg across
+                lim0 = hs if max_shift is None else float(max_shift)   # still on the square
+                big = max(abs(off[0]), abs(off[1])) > lim0
+                pts = slide_ok(pth, idx, off, sq) if pth.layer == la and not big else None
+                if pts is None:
+                    why = ("a track in line with the bridge sits "
+                           f"{max(abs(off[0]), abs(off[1])):.0f} um to one side and can't slide")
+                    break
+                slides.append((pth, idx, off))
+            else:
+                end_moves.append((pth, idx))
+        dx, dy = tx - cx, ty - cy
+        lim = hs / 2.0 if max_shift is None else float(max_shift)
+        if why is None and max(abs(dx), abs(dy)) > lim:
+            why = f"would move {max(abs(dx), abs(dy)):.0f} um"
+        if why:
+            left.append((round(cx), round(cy), why))
+            continue
+        if abs(dx) < 0.5 and abs(dy) < 0.5 and not slides and not folds and all(
+                abs(p.points[i][0] - tx) < 0.5 and abs(p.points[i][1] - ty) < 0.5
+                for p, i in end_moves):
+            continue                                    # already true
+        aligned.append((round(cx), round(cy), round(dx), round(dy)))
+        moves.append((bbox, sq, (round(tx), round(ty)), end_moves, slides,
+                      round(dx), round(dy), folds))
+    if dry_run or not moves:
+        return {"aligned": aligned, "left": left}
+    with session._batch():
+        for bbox, sq, tgt, end_moves, slides, dx, dy, folds in moves:
+            for pth, idx in folds:
+                pts = list(pth.points)
+                del pts[1 if idx == 0 else -2]
+                pth.points = pts
+            cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
+            win = [s for s in cell.shapes if diel >= 0 and s.layer == diel
+                   and isinstance(s, Rectangle) and _at(s, (cx, cy))]
+            for s in sq + win:
+                s.points = [(x + dx, y + dy) for x, y in s.points]
+            for pth, idx, off in slides:
+                pts = list(pth.points)
+                k0, k1 = (0, 1) if idx == 0 else (-1, -2)
+                pts[k1] = (round(pts[k1][0] + off[0]), round(pts[k1][1] + off[1]))
+                pts[k0] = tgt
+                pth.points = pts
+            for pth, idx in end_moves:
+                pts = list(pth.points)
+                pts[idx] = tgt
+                pth.points = pts
+    session._notify()
+    return {"aligned": aligned, "left": left}
+
+
 def add_crossover(session, a, b, kind: str = "cond2", cell_name: Optional[str] = None,
                   tol: float = 0.0) -> dict:
     """Cut the track between ``a`` and ``b`` (two points on one net) and
@@ -188,6 +413,13 @@ def add_crossover(session, a, b, kind: str = "cond2", cell_name: Optional[str] =
             # joined yet (an SLI -- a pad, a die's attach pad, a track end):
             # the crossover makes the connection
             cut = _open_ends(session, name, a, b, la, tol)
+            # the clicked points, snapped onto the copper there: a contact
+            # centred on a click a little off a track's centre line, or
+            # hanging over a pad's edge, leaves a thin step of copper
+            s = max(w, float(H.get("xo_contact") or 0))
+            for k in ("a", "b"):
+                q = _snap_onto_copper(session, cell, la, cut[k][:2], s)
+                cut[k] = (q[0], q[1], cut[k][2])
         pa = (int(round(cut["a"][0])), int(round(cut["a"][1])))
         pb = (int(round(cut["b"][0])), int(round(cut["b"][1])))
         span = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
@@ -325,20 +557,34 @@ def delete_crossover(session, at, cell_name: Optional[str] = None, tol: float = 
         if kind == "cond2":
             others = [o for o in cell.shapes if o.layer == lb and id(o) not in doomed
                       and isinstance(o, Path)]
-            for o in cell.shapes:
-                if _small_land(o, (la, lb)) and any(_at(o, e) for e in ends):
-                    # a contact still shared with another COND2 track stays
-                    if o.layer == lb and any(
-                            shape_to_shapely(t).distance(shape_to_shapely(o)) <= 1
-                            for t in others if shape_to_shapely(t) is not None):
-                        continue
+            # a contact is the square the bridge ends ON (not only one
+            # centred on the end: a bridge drawn or nudged by hand can end
+            # anywhere on its square)
+            hw = float(getattr(sh, "width", 0) or 0) / 2.0
+
+            def on_end(o):
+                x0, y0, x1, y1 = o.bbox()
+                return any(x0 - hw - 1 <= e[0] <= x1 + hw + 1 and y0 - hw - 1 <= e[1] <= y1 + hw + 1
+                           for e in ends)
+            kept = set()
+            lands = [o for o in cell.shapes
+                     if _small_land(o, (la, lb)) and (any(_at(o, e) for e in ends) or on_end(o))]
+            for o in lands:
+                # a contact still shared with another COND2 track stays
+                if o.layer == lb and any(
+                        shape_to_shapely(t).distance(shape_to_shapely(o)) <= 1
+                        for t in others if shape_to_shapely(t) is not None):
+                    kept.add(tuple(o.bbox()))
+            for o in lands:
+                # ... and so does the 1st-conductor square under a kept one
+                if tuple(o.bbox()) not in kept:
                     doomed.add(id(o))
             diel = dielectric_layer_number(session.library)
             fill = session.DIELECTRIC_FILL_DATATYPE
             bg = shape_to_shapely(sh)
             if diel >= 0 and bg is not None:
                 for o in cell.shapes:
-                    if o.layer == diel and getattr(o, "datatype", 0) == fill:
+                    if o.layer == diel:
                         g = shape_to_shapely(o)
                         if is_strip(g) and g.intersects(bg) and not any(
                                     shape_to_shapely(t).intersects(g) for t in others
@@ -357,6 +603,15 @@ def delete_crossover(session, at, cell_name: Optional[str] = None, tol: float = 
                             inside(q) for b in bonds for q in b.points):
                         doomed.add(id(o))
         n = len(doomed)
+        gone = shape_to_shapely(sh) if kind == "cond2" else LineString(sh.points)
         cell.shapes[:] = [o for o in cell.shapes if id(o) not in doomed]
+        # safety net: anything else round it that only existed for it
+        # (a contact square off the bridge's end, a strip, a ball, a land)
+        try:
+            from .orphans import remove_leftovers
+            more = remove_leftovers(session.library, name, near=gone.buffer(5.0))
+            n += sum(more.values())
+        except Exception:
+            pass
     session._notify()
     return {"kind": kind, "a": ends[0], "b": ends[1], "removed": n}

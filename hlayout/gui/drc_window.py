@@ -207,6 +207,11 @@ class RuleDialog(tk.Toplevel):
         "BOND_MAX_ANGLE": "Layer A is the bond layer, Layer B a die-pad layer. Where a wire "
                            "lands on a bare-die pad it must leave within Value degrees of the "
                            "outward normal of the nearest die edge.",
+        "SCHEMATIC": "The schematic is the single source of truth: the layout is compared with "
+                      "the schematic's netlist (the one Read Netlist last read) and every "
+                      "difference is reported -- parts missing or extra, shorts, opens, header "
+                      "pins wired differently, stale net names, resistor values. Layer and "
+                      "value aren't used.",
     }
 
     def _sync(self):
@@ -307,6 +312,8 @@ class DrcWindow(tk.Toplevel):
         ttk.Button(toolbar, text="Edit Rule...", command=self._edit_rule).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Delete Rule", command=self._delete_rule).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Add Bond Rules", command=self._add_bond_rules).pack(side="left", padx=2)
+        ttk.Button(toolbar, text="Add Schematic Check",
+                   command=self._add_schematic_rule).pack(side="left", padx=2)
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=8)
         ttk.Button(toolbar, text="Run DRC", command=self._run_drc).pack(side="left", padx=2)
 
@@ -394,10 +401,12 @@ class DrcWindow(tk.Toplevel):
         for i, rule in enumerate(self.rules):
             display_value = _value_to_display(rule.kind, rule.value)
             op = "≤ " if rule.kind in MAX_KINDS else ""
+            sch = rule.kind == "SCHEMATIC"
             self.rule_table.insert("", "end", iid=str(i), values=(
-                rule.name, rule.kind, _layer_label(self.library, rule.layer_a),
+                rule.name, rule.kind,
+                "schematic netlist" if sch else _layer_label(self.library, rule.layer_a),
                 _layer_label(self.library, rule.layer_b) if rule.layer_b is not None else "",
-                f"{op}{display_value:g} {_unit(rule.kind)}",
+                "" if sch else f"{op}{display_value:g} {_unit(rule.kind)}",
             ), tags=self._row_tag(self.rule_table, rule.color))
         self.status_var.set(f"{len(self.rules)} rule(s) saved to the technology file")
 
@@ -454,6 +463,22 @@ class DrcWindow(tk.Toplevel):
             "\n\nNo die-pad layer is set in Setup > Technology Properties (Wire Bonds tab), so no angle rule was added."
         dialogs.show_info("Add Bond Rules", f"Added {len(new)} rule(s). Edit a rule to change "
                           f"its limit.{note}", parent=self)
+
+    def _add_schematic_rule(self):
+        """The SCHEMATIC rule: the layout checked against the schematic's
+        netlist on every Run DRC (hlayout.scripting.schematic_check)."""
+        if any(r.kind == "SCHEMATIC" for r in self.rules):
+            dialogs.show_info("Add Schematic Check", "The schematic check is already in the "
+                              "table.", parent=self)
+            return
+        rule = DrcRule(kind="SCHEMATIC", layer_a=0, value=1.0, name="SCHEMATIC")
+        rule.color = _next_default_color(len(self.rules))
+        self.rules.append(rule)
+        self._persist()
+        self._refresh_rules()
+        dialogs.show_info("Add Schematic Check", "Added. Run DRC compares the layout with the "
+                          "schematic's netlist (the one Read Netlist last read) and lists every "
+                          "difference.", parent=self)
 
     def _delete_rule(self):
         row = self._current_rule_row()
@@ -602,7 +627,7 @@ class DrcWindow(tk.Toplevel):
         shows every size in mm -- so rebuild the same message here with
         the value converted rather than changing the shared core label."""
         rule = v.rule
-        if rule.kind in BOND_KINDS or rule.kind == "EDGE_CLEARANCE":
+        if rule.kind in BOND_KINDS or rule.kind in ("EDGE_CLEARANCE", "SCHEMATIC"):
             return v.message            # already in mm / degrees, with the measured value
         display_value = _value_to_display(rule.kind, rule.value)
         unit = _unit(rule.kind)

@@ -26,6 +26,7 @@ def cv():
     f.CLOSE_GUIDE_PX = lc.CLOSE_GUIDE_PX
     f.draw_mode, f.scale, f.ortho_enabled, f.snap_enabled, f.snap_dbu = "poly", 0.1, True, True, 50
     f._snap = lambda x, y: (round(x / 50) * 50, round(y / 50) * 50)
+    f._pad_under = lambda x, y: None                 # no pads to snap to here
     return f
 
 

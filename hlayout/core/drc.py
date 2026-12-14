@@ -138,8 +138,13 @@ from .units import DBU_MM, mm_to_dbu
 #: Wire-bond rule kinds (checked on the wires themselves, not on shapes).
 BOND_KINDS = ("BOND_MIN_LENGTH", "BOND_MAX_LENGTH", "BOND_MAX_ANGLE")
 
+#: The schematic check: the layout against the schematic's netlist (the
+#: single source of truth) -- see hlayout.scripting.schematic_check.
+#: Its layer and value aren't used.
+SCHEMATIC_KIND = "SCHEMATIC"
+
 DRC_RULE_KINDS = ("MIN_WIDTH", "MIN_AREA", "MIN_SPACE", "MIN_SPACE_BETWEEN", "MIN_ENCLOSURE",
-                  "EDGE_CLEARANCE") + BOND_KINDS
+                  "EDGE_CLEARANCE") + BOND_KINDS + (SCHEMATIC_KIND,)
 
 #: Which rule kinds take a second layer.
 TWO_LAYER_KINDS = ("MIN_SPACE_BETWEEN", "MIN_ENCLOSURE", "EDGE_CLEARANCE", "BOND_MAX_ANGLE")
@@ -205,6 +210,9 @@ class DrcRule:
 
     @property
     def label(self) -> str:
+        if self.kind == SCHEMATIC_KIND:
+            base = "SCHEMATIC: layout matches the schematic netlist"
+            return f"{self.name}: {base}" if self.name and self.name != SCHEMATIC_KIND else base
         op = "<=" if self.kind in MAX_KINDS else ">="
         unit = " deg" if self.kind in ANGLE_KINDS else ""
         if self.kind in TWO_LAYER_KINDS:
@@ -266,6 +274,12 @@ def _marker_from_points(a, b):
 
 #: DBU: a MIN_WIDTH leftover thinner than twice this is numerical noise
 MIN_WIDTH_TOLERANCE = 1.0
+#: a MIN_WIDTH leftover stuck to copper that IS wide enough, and thinner
+#: than this fraction of the limit, is a ledge or a corner where two
+#: shapes of one conductor meet slightly out of line -- a crossover's
+#: contact square a few um off its track, a track ending part way across
+#: a pad -- not a narrow feature: it isn't reported
+MIN_WIDTH_LEDGE_FRACTION = 0.2
 
 
 def _check_min_width(rule: DrcRule, geoms: list) -> list:
@@ -288,7 +302,28 @@ def _check_min_width(rule: DrcRule, geoms: list) -> list:
         # leftovers that aren't a real narrowing
         tol = MIN_WIDTH_TOLERANCE
         violation = violation.buffer(-tol, join_style="mitre").buffer(tol, join_style="mitre")
-    return [violation] if not violation.is_empty and violation.area > 0 else []
+    if violation.is_empty or violation.area <= 0:
+        return []
+    # drop ledges: a thin piece lying ALONG copper that passes the check
+    # (see MIN_WIDTH_LEDGE_FRACTION) -- it shares one long side with that
+    # copper. A narrow feature on its own (a thin track, a small pad)
+    # touches no wide copper, and a narrow neck between two wide parts
+    # touches them only at its ends: both are kept.
+    ledge = rule.value * MIN_WIDTH_LEDGE_FRACTION
+    edge = opened.buffer(2.0 * tol) if not opened.is_empty else None
+    keep = []
+    for piece in getattr(violation, "geoms", [violation]):
+        if piece.is_empty or piece.area <= 0:
+            continue
+        thick = 2.0 * piece.area / piece.length if piece.length > 0 else 0.0
+        if thick < ledge and edge is not None:
+            shared = piece.exterior.intersection(edge).length
+            if shared >= 0.35 * piece.length:
+                continue
+        keep.append(piece)
+    if not keep:
+        return []
+    return [unary_union(keep)]
 
 
 def _check_min_area(rule: DrcRule, geoms: list) -> list:
@@ -623,12 +658,53 @@ def bond_rules_from_settings(bond_rules: dict, existing=(), angle: float = DEFAU
     return out
 
 
+#: half-size (DBU) of the marker a schematic difference gets at its place
+_SCH_MARKER_HALF = 200.0
+
+
+def _check_schematic(library, cell, rule: DrcRule) -> List[DrcViolation]:
+    """A SCHEMATIC rule: every difference between the layout and the
+    schematic's netlist (hlayout.scripting.schematic_check), one violation
+    each -- marked where it is (a short where the nets meet, an open on its
+    first pad, a part on its outline); a difference with no place (a part
+    not placed) is marked at the cell's lower-left corner."""
+    from ..scripting.api import Session
+    from ..scripting.schematic_check import check
+    s = Session(library)
+    s.current_cell_name = cell.name
+    tag = rule.name or "SCHEMATIC"
+    try:
+        diffs = check(s, cell_name=cell.name)
+    except Exception as e:                # no netlist, or it can't be read
+        diffs = [{"kind": "NO SCHEMATIC", "message": str(e), "at": None, "box": None}]
+    try:
+        bb = library.cell_bbox(cell.name)
+    except Exception:
+        bb = None
+    bb = bb or (0, 0, 0, 0)
+    h = _SCH_MARKER_HALF
+    out = []
+    for d in diffs:
+        if d.get("box"):
+            x0, y0, x1, y1 = d["box"]
+        else:
+            cx, cy = d["at"] if d.get("at") else (bb[0] + h, bb[1] + h)
+            x0, y0, x1, y1 = cx - h, cy - h, cx + h, cy + h
+        pts = [(round(x0), round(y0)), (round(x1), round(y0)), (round(x1), round(y1)),
+               (round(x0), round(y1))]
+        out.append(DrcViolation(rule=rule, cell_name=cell.name, points=pts,
+                                message=f"{tag}: {d['kind']}: {d['message']}"))
+    return out
+
+
 def check_rule(library, cell, rule: DrcRule) -> List[DrcViolation]:
     """Run one DrcRule against one cell (its own shapes plus everything
     reachable through its placed cell instances -- see
     hlayout.core.maskops.layer_geoms_flattened). Returns a DrcViolation
     per distinct violating region found."""
     _require_shapely()
+    if rule.kind == SCHEMATIC_KIND:
+        return _check_schematic(library, cell, rule)
     if rule.kind in BOND_KINDS or rule.kind == "EDGE_CLEARANCE":
         violations = []
         found = (_check_edge_clearance(library, cell, rule) if rule.kind == "EDGE_CLEARANCE"

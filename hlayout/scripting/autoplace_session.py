@@ -88,6 +88,9 @@ DEFAULTS = {
     "die_net_weight": 1.5,
     "family_power_mw": {"die": 100.0, "lcc": 100.0, "smd": 0.0, "resistor": 50.0},
     "last_netlist": "",
+    #: the schematic drawn by Tools > Schematic Placement (default: the
+    #: .kicad_sch beside last_netlist)
+    "schematic_path": "",
 }
 
 

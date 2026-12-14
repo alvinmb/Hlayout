@@ -2396,6 +2396,44 @@ class LayoutCanvas(tk.Canvas):
         return True
 
     def delete_selected(self):
+        """Delete what is selected -- and with it the leftovers that only
+        existed for it: a bond wire's end balls and its finger (when no
+        other bond or track uses it), a crossover bridge's contact
+        squares and its dielectric strip (scripting.orphans)."""
+        cell = self.library.cells.get(self.cell_name)
+        before = list(cell.shapes) if cell is not None and self.draw_mode == "select" else None
+        self._delete_selected_core()
+        if before is None or self.library.cells.get(self.cell_name) is not cell:
+            return
+        now = {id(s) for s in cell.shapes}
+        gone = [s for s in before if id(s) not in now]
+        if not gone:
+            return
+        try:
+            from shapely.ops import unary_union
+            from ..core.maskops import shape_to_shapely
+            from ..scripting.orphans import leftovers_text, remove_leftovers
+            geoms = []
+            for s in gone:
+                try:
+                    g = shape_to_shapely(s)
+                except Exception:
+                    g = None
+                if g is not None and not g.is_empty:
+                    geoms.append(g)
+            if not geoms:
+                return
+            n = remove_leftovers(self.library, self.cell_name,
+                                 near=unary_union(geoms).buffer(5.0))
+        except Exception:
+            return
+        if any(n.values()):
+            self.redraw()
+            if self.on_edit:
+                self.on_edit()
+            self.on_mode_status("deleted, with its leftovers: " + leftovers_text(n))
+
+    def _delete_selected_core(self):
         if self.draw_mode != "select":
             return
         cell = self.library.cells.get(self.cell_name)
@@ -3838,6 +3876,7 @@ class LayoutCanvas(tk.Canvas):
         self._draw_reroute_target()
         self._draw_issue_markers()
         self._draw_short_highlight()
+        self._draw_ref_marks()
         if (self.draw_mode == "iroute" or self._resume_iroute) and self.iroute_tool is not None:
             self.iroute_tool.draw()             # its preview stays up while zooming / panning
 
@@ -3988,6 +4027,70 @@ class LayoutCanvas(tk.Canvas):
         f = max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]), abs(a[3] - b[3]))
         r = max(abs(a[0] - b[2]), abs(a[1] - b[3]), abs(a[2] - b[0]), abs(a[3] - b[1]))
         return min(f, r) <= tol
+
+    # --- schematic cross-probing (gui/schematic_window.py) ------------------
+    #: {ref-des label: colour} -- parts outlined on the canvas (the parts
+    #: placed from the Schematic Placement window)
+    ref_marks: dict = {}
+    #: Zoom Window round a part picked from the schematic: at least this
+    #: much across, so its neighbours show
+    REF_FOCUS_MIN_UM = 6000
+
+    def ref_box(self, label):
+        """World box of the instance labelled ``label`` in the current
+        cell, or None."""
+        cell = self.library.cells.get(self.cell_name)
+        if cell is None:
+            return None
+        r = next((r for r in cell.srefs if r.label == label), None)
+        if r is None:
+            return None
+        b = self.library.cell_bbox(r.cell_name)
+        if not b:
+            return None
+        th = math.radians(float(r.rotation))
+        c, sn = math.cos(th), math.sin(th)
+        m = r.magnification or 1.0
+        xs, ys = [], []
+        for x, y in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])):
+            if r.x_reflection:
+                y = -y
+            x, y = x * m, y * m
+            xs.append(x * c - y * sn + r.origin[0])
+            ys.append(x * sn + y * c + r.origin[1])
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def focus_ref(self, label, zoom=True):
+        """Select the instance labelled ``label`` and, with ``zoom``, Zoom
+        Window round it. Returns the sref or None."""
+        cell = self.library.cells.get(self.cell_name)
+        r = next((r for r in cell.srefs if r.label == label), None) if cell else None
+        if r is None:
+            return None
+        self.selected = ("sref", r)
+        self.selected_multi = []
+        b = self.ref_box(label)
+        if zoom and b:
+            cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+            hw = max((b[2] - b[0]) / 2.0, self.REF_FOCUS_MIN_UM / 2.0)
+            hh = max((b[3] - b[1]) / 2.0, self.REF_FOCUS_MIN_UM / 2.0)
+            self.zoom_to_window(cx - hw, cy - hh, cx + hw, cy + hh, padding=0.1)
+        else:
+            self.redraw()
+        return r
+
+    def _draw_ref_marks(self):
+        if not self.ref_marks:
+            return
+        for label, col in self.ref_marks.items():
+            b = self.ref_box(label)
+            if not b:
+                continue
+            x0, y0 = self.to_px(b[0], b[1])
+            x1, y1 = self.to_px(b[2], b[3])
+            self.create_rectangle(min(x0, x1) - 3, min(y0, y1) - 3, max(x0, x1) + 3,
+                                  max(y0, y1) + 3, outline=col, width=2, dash=(6, 3),
+                                  tags="ref_mark")
 
     def focus_sli(self, net, seg, zoom=True):
         """Pick out one SLI -- ``seg`` (x0, y0, x1, y1) of ``net`` -- drawn

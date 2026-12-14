@@ -229,6 +229,12 @@ class HybridCommandsMixin:
         from .sli_count_window import open_sli_count_window
         return open_sli_count_window(self)
 
+    def schematic_placement(self):
+        """Tools > Schematic Placement...: the KiCad schematic beside the
+        layout; click a part to place it (gui.schematic_window)."""
+        from .schematic_window import open_schematic_window
+        return open_schematic_window(self)
+
     def unroute_all(self):
         """Tools > Unroute All: delete the routing, back to the SLI (Ctrl+Z undoes)."""
         try:
@@ -464,6 +470,36 @@ class HybridCommandsMixin:
                         f"{r['before'] / 1000:.0f} -> {r['after'] / 1000:.0f} mm"
                         + (f"; pinout written to {r['csv']}" if r.get("csv") else ""))
         self.refresh_all()
+
+    def _align_contacts(self):
+        """Tools > Align Crossover Contacts: centre every contact / via on
+        the tracks that end on it (Session.align_contacts()), one undo step."""
+        try:
+            r = self.session.align_contacts(cell_name=self.canvas.cell_name)
+        except LayoutError as e:
+            dialogs.show_error("Align Crossover Contacts", str(e), parent=self)
+            return
+        self.refresh_all()
+        n, left = len(r["aligned"]), r["left"]
+        msg = f"aligned {n} contact(s)" if n else "every contact is already on its tracks"
+        if left:
+            msg += (f"; {len(left)} left as they are: "
+                    + "; ".join(f"({x / 1000:.2f}, {y / 1000:.2f}) mm {w}" for x, y, w in left[:3]))
+        self.status.set(msg)
+
+    def _remove_leftovers(self):
+        """Tools > Remove Leftovers: what deleted bonds and crossovers left
+        behind (bond balls, unused fingers, contact squares, dielectric
+        strips) -- one undo step (Session.remove_leftovers())."""
+        from ..scripting.orphans import leftovers_text
+        try:
+            n = self.session.remove_leftovers(cell_name=self.canvas.cell_name)
+        except LayoutError as e:
+            dialogs.show_error("Remove Leftovers", str(e), parent=self)
+            return
+        self.refresh_all()
+        self.status.set(("removed " + leftovers_text(n)) if any(n.values())
+                        else "no leftovers: every ball, finger and contact is in use")
 
     def remove_unused_bonds(self):
         """Tools > Remove Unused Bonds...: list the die pads the design

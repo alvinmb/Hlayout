@@ -338,6 +338,35 @@ Attached libraries:
     RESCROSS                           tracks that run through or under a printed resistor
                                        (its ink / glaze), which the router keeps out of.
                                        Session.resistor_crossings()
+    SCHPLACE [OPEN|LIST|NEXT|<ref>]    schematic interactive placement: OPEN (default)
+                                       shows the KiCad schematic beside the layout --
+                                       click a part to place it; LIST counts placed /
+                                       unplaced; NEXT places the unplaced part with most
+                                       placed connections; <ref> places that part near
+                                       the parts it connects to. Tools > Schematic
+                                       Placement..., Session.place_from_schematic()
+    SCHCHECK [<netlist path>]          the schematic is the single source of truth:
+                                       compare the layout with the schematic's netlist
+                                       (default: the one Read Netlist last read) and
+                                       report every difference -- parts missing or
+                                       extra, shorts, opens, header pins wired
+                                       differently, stale net names, resistor values.
+                                       Also a DRC rule (Tools > DRC..., Add Schematic
+                                       Check) and Session.check_schematic()
+    ALIGNXO [LIST]                     centre every crossover contact / via on the
+                                       tracks that end on it (a contact a few um out
+                                       of line leaves a thin step DRC can trip on):
+                                       the squares move, each track end slides along
+                                       its own line -- nothing bends. LIST: only
+                                       report. Also Tools > Align Crossover Contacts
+                                       and Session.align_contacts()
+    LEFTOVERS [LIST]                   take out what deleted bonds and crossovers left
+                                       behind: bond balls with no wire, fingers no bond
+                                       or track uses, crossover contact squares with no
+                                       2nd-conductor track, dielectric strips with no
+                                       2nd conductor over them (LIST: only count them).
+                                       Also Tools > Remove Leftovers and
+                                       Session.remove_leftovers()
     SHORTS [NEXT|PREV|<n>|LIST]        copper joining two or more named nets (a short
                                        circuit spacing DRC can't see) and where they meet.
                                        No argument: list them and go to the first spot
@@ -3142,6 +3171,109 @@ class CommandInterpreter:
                 + "; ".join(f"{r} at " + ", ".join(f"({x / 1000:.2f}, {y / 1000:.2f}) L{h['layer']}"
                                                    for h in hs for x, y in [h["at"]])
                             for r, hs in sorted(refs.items())))
+
+    def _cmd_schcheck(self, args):
+        """SCHCHECK [<netlist path>] -- the layout against the schematic."""
+        from ..scripting.schematic_check import netlist_path, report_text
+        path = " ".join(args).strip().strip('"') or None
+        try:
+            diffs = self.session.check_schematic(path=path)
+            p = netlist_path(self.session.library, path)
+        except LayoutError as e:
+            raise CommandError(str(e))
+        return report_text(diffs, p)
+
+    def _cmd_schplace(self, args):
+        """SCHPLACE [OPEN|LIST|NEXT|<ref>] -- schematic interactive placement."""
+        from ..scripting import schematic_place as sp
+        usage = "usage: SCHPLACE [OPEN|LIST|NEXT|<ref>]"
+        if len(args) > 1:
+            raise CommandError(usage)
+        sub = args[0] if args else "OPEN"
+        view = self.view
+        app = None
+        if view is not None:
+            try:
+                app = view.winfo_toplevel()
+            except Exception:
+                app = None
+        win = getattr(app, "_schematic_window", None) if app is not None else None
+        try:
+            nl, p = sp.load_netlist(self.session)
+            prts = sp.parts(self.session, nl, p)
+            sts = sp.states(self.session, prts)
+        except LayoutError as e:
+            raise CommandError(str(e))
+        done = sorted((r for r, st in sts.items() if st in (sp.PLACED, sp.WRONG)), key=sp._ref_key)
+        todo = sorted((r for r, st in sts.items() if st == sp.UNPLACED), key=sp._ref_key)
+        cant = sorted((r for r, st in sts.items() if st == sp.CANT), key=sp._ref_key)
+        wrong = sorted((r for r, st in sts.items() if st == sp.WRONG), key=sp._ref_key)
+        summary = f"placed {len(done)} / {len(done) + len(todo) + len(cant)}"
+        if todo:
+            summary += "; unplaced: " + ", ".join(todo)
+        if wrong:
+            summary += "; wrong cell: " + ", ".join(wrong)
+        if cant:
+            summary += "; can't place: " + ", ".join(f"{r} ({prts[r].reason})" for r in cant)
+        up = sub.upper()
+        if up == "LIST" or (up == "OPEN" and app is None):
+            return summary
+        if up == "OPEN":
+            if not hasattr(app, "schematic_placement"):
+                return summary
+            app.schematic_placement()
+            return "Schematic Placement open -- " + summary
+        if up == "NEXT":
+            ref = sp.next_unplaced(self.session, nl, prts, sts)
+            if ref is None:
+                return "every part that can be placed is placed"
+        else:
+            ref = sub
+            if ref not in prts:
+                raise CommandError(f"{ref} is not in the schematic's netlist")
+        if win is not None and win.winfo_exists():
+            win.click(ref)
+            return win.status_var.get() or ref
+        try:
+            r = sp.place_near(self.session, ref, nl, prts, path=p,
+                              at=getattr(view, "_last_mouse_dbu", None) if view else None)
+        except LayoutError as e:
+            raise CommandError(str(e))
+        if r is None:
+            return f"{ref}: nothing it connects to is placed yet -- place it by hand " \
+                   "or open the window (SCHPLACE)"
+        if view is not None:
+            try:
+                view.focus_ref(ref)
+            except Exception:
+                pass
+        return f"{ref} placed at {r.origin[0] / 1000:.2f}, {r.origin[1] / 1000:.2f} mm ({r.cell_name})"
+
+    def _cmd_alignxo(self, args):
+        """ALIGNXO [LIST] -- centre crossover contacts on their tracks."""
+        sub = args[0].upper() if args else ""
+        if sub not in ("", "LIST"):
+            raise CommandError("usage: ALIGNXO [LIST]")
+        r = self.session.align_contacts(dry_run=sub == "LIST")
+        n, left = len(r["aligned"]), r["left"]
+        msg = (f"{n} contact(s) {'to align' if sub else 'aligned'}" if n
+               else "every contact is on its tracks")
+        if left:
+            msg += "; left: " + ", ".join(f"({x / 1000:.2f}, {y / 1000:.2f}) {w}"
+                                          for x, y, w in left[:6])
+        return msg
+
+    def _cmd_leftovers(self, args):
+        """LEFTOVERS [LIST] -- remove (or count) what deleted bonds and
+        crossovers left behind."""
+        from ..scripting.orphans import leftovers_text
+        sub = args[0].upper() if args else ""
+        if sub not in ("", "LIST"):
+            raise CommandError("usage: LEFTOVERS [LIST]")
+        n = self.session.remove_leftovers(dry_run=sub == "LIST")
+        if sub == "LIST":
+            return "leftovers: " + leftovers_text(n)
+        return ("removed " + leftovers_text(n)) if any(n.values()) else "no leftovers"
 
     def _cmd_shorts(self, args):
         """SHORTS [NEXT|PREV|<n>|LIST] -- copper joining two or more named

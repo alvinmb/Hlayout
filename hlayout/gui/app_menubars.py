@@ -270,9 +270,12 @@ class MenuBarsMixin:
         toolsm.add_command(label="Auto Place...",
                            command=lambda: __import__("hlayout.gui.autoplace_window",
                                                       fromlist=["x"]).open_autoplace_window(self))
+        toolsm.add_command(label="Schematic Placement...", command=self.schematic_placement)
         toolsm.add_command(label="Fan Out Die Bonds...", command=self.fan_out_die_bonds)
         toolsm.add_command(label="Fit Bonds to Nets", command=self.fit_bonds)
         toolsm.add_command(label="Remove Unused Bonds...", command=self.remove_unused_bonds)
+        toolsm.add_command(label="Remove Leftovers", command=self._remove_leftovers)
+        toolsm.add_command(label="Align Crossover Contacts", command=self._align_contacts)
         toolsm.add_separator()
         toolsm.add_command(label="Count SLIs", command=self.count_slis)
         # one autorouter: the chip-and-wire hybrid router (the Freerouting
