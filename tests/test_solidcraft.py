@@ -45,7 +45,7 @@ def test_build_batches_makes_substrate_films_parts_and_bonds():
     labels = [l for l, _c, _f in b]
     assert labels[0] == "Substrate"
     assert any(l.startswith("Layer 3") for l in labels)
-    assert any(l.endswith("parts") for l in labels)
+    assert any(l.endswith(("parts", "dies", "capacitors")) for l in labels)
     assert labels[-1] == "1 wire bonds"
     sub = b[0][1]
     assert sub[0]["command"] == "component.create"
@@ -57,7 +57,7 @@ def test_build_batches_makes_substrate_films_parts_and_bonds():
     assert len(lines) == 2 and all(c["params"]["closed"] for c in lines)
     picks = [c for c in l3 if c["command"] == "solid.extrude"][0]["params"]["profiles"]
     assert len(picks) == 2 and all("point" in p for p in picks)
-    parts = [c for l, c, _f in b if l.endswith("parts")][0]
+    parts = [c for l, c, _f in b if l.endswith("dies")][0]          # U1 is a bare die
     box = [c for c in parts if c["command"] == "solid.box"][0]["params"]
     assert box["body_name"] == "U1" and box["length"] == pytest.approx(1.5, abs=0.05)   # die outline
     bond = b[-1][1]
@@ -428,3 +428,87 @@ def test_dielectric_is_light_blue(tmp_path):
     block = txt.split(f"# --- layer {d} ")[1].split("# --- ")[0]
     assert f"{_DIELECTRIC_RGB[0]}" in block or f"{_DIELECTRIC_RGB[0]:.4f}" in block
 
+
+def test_resistor_ink_black_dies_grey_capacitors_tan_in_both_exports(tmp_path):
+    """Fired resistor ink is black whatever the ink layer's canvas colour;
+    a bare die is silicon grey and a chip capacitor tan -- in the FreeCAD
+    macro and in the SolidCraft batches alike."""
+    import os, re
+    from hlayout.io import freecadio as F, solidcraftio as SC
+    gds = os.path.join(os.path.dirname(__file__), "..", "LAYOUT_EXAMPLES",
+                       "example_op_amp_C&W", "op_amp_C&W.gds")
+    if not os.path.isfile(gds):
+        pytest.skip("op_amp example not present")
+    from hlayout.scripting.api import Session
+    s = Session.open_design(gds)
+    lib, top = s.library, s.current_cell_name or "TOP"
+    inks = F.resistor_ink_layers(lib)
+    assert inks
+    assert F.component_rgb(lib, "2N2219", "Q1") == F.DIE_RGB
+    assert F.component_rgb(lib, "CAP_0805", "C1") == F.CAP_RGB
+    looks = {}
+    for _name, cmds, _x in SC.build_batches(lib, top):
+        for c in cmds:
+            if c["command"] == "appearance.assign":
+                for comp in c["params"]["components"]:
+                    looks[comp] = c["params"]["color"]
+    ink_looks = [v for k, v in looks.items() if re.search(r" L(\d+)$", k)
+                 and int(re.search(r" L(\d+)$", k).group(1)) in inks]
+    assert ink_looks and set(ink_looks) == {SC.RES_INK_HEX}
+    if "Dies" in looks:
+        assert looks["Dies"] == SC.DIE_HEX
+    if "Capacitors" in looks:
+        assert looks["Capacitors"] == SC.CAP_HEX
+    mp = str(tmp_path / "x.FCMacro")
+    F.write_freecad_macro(lib, top, mp)
+    txt = open(mp).read()
+    assert "(0.1000,0.1000,0.1100)" in txt                          # resistor ink films
+    assert "(0.5,0.53,0.58)" in txt                                 # die bodies
+
+
+def test_resistor_inks_share_one_level_on_their_terminations_glaze_on_top():
+    """Every resistor ink sits on its termination conductor -- not one ink
+    stacked on another by layer number -- and the glaze sits on the ink."""
+    from hlayout.io import freecadio as F
+    levels, z = {}, 0.0
+    inks, glazes, term = {12, 13, 14}, {19}, 3
+    out = {}
+    for n, t in ((3, 0.012), (4, 0.030), (5, 0.012), (12, 0.015), (13, 0.015),
+                 (14, 0.015), (19, 0.020)):
+        out[n] = F.film_level(n, z, t, levels, inks, glazes, term)
+        z = max(z, out[n][1])
+    assert out[4] == pytest.approx((0.012, 0.042))           # dielectric on the conductor
+    for n in inks:
+        assert out[n] == pytest.approx((0.012, 0.027))       # all on layer 3's top
+    assert out[19] == pytest.approx((0.027, 0.047))          # glaze on the ink
+
+
+def test_dielectric_is_never_a_die_pad_layer_in_3d():
+    """A bond rule listing the dielectric as a die-pad layer must not turn
+    every printed resistor (its keep-out drawn on the dielectric) into a
+    bare die -- nor drop the dielectric from the 3D stack."""
+    from hlayout.io import freecadio as F
+    from hlayout.io.techfile import load_bond_rules, save_bond_rules
+    import os
+    gds = os.path.join(os.path.dirname(__file__), "..", "LAYOUT_EXAMPLES",
+                       "example_op_amp_C&W", "op_amp_C&W.gds")
+    if not os.path.isfile(gds):
+        pytest.skip("op_amp example not present")
+    from hlayout.scripting.api import Session
+    s = Session.open_design(gds)
+    lib = s.library
+    import re
+    re_r = re.compile(r"^R\d+$")
+    diel = F.dielectric_layer(lib)
+    if diel is None or diel < 0:
+        pytest.skip("no dielectric layer in the test technology")
+    br = load_bond_rules(lib)
+    br["die_pad_layers"] = sorted(set(br.get("die_pad_layers") or []) | {int(diel)})
+    save_bond_rules(lib, br)
+    assert int(diel) not in F.isolated_pad_layers(lib)
+    # and no printed resistor cell is drawn as a part (a 0.6 mm block)
+    from hlayout.io import solidcraftio as SC
+    for name, cmds, _x in SC.build_batches(lib, s.current_cell_name or "TOP"):
+        for c in cmds:
+            if c["command"] == "solid.box":
+                assert not re_r.match(c["params"].get("body_name", "")), c["params"]["body_name"]

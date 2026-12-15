@@ -33,7 +33,10 @@ from .techfile import (DEFAULT_COMPONENT_HEIGHT_UM, default_component_models,
 #: shapely simplify tolerance for film outlines (um): drops the extra
 #: points round caps and buffers make, far below anything visible
 SIMPLIFY_UM = 1.0
-COMPONENT_HEX = "#26262b"
+COMPONENT_HEX = "#26262b"        # a part that is neither a die nor a chip capacitor
+DIE_HEX = "#808794"              # bare silicon die: silicon grey
+CAP_HEX = "#cca873"              # ceramic chip capacitor: tan
+RES_INK_HEX = "#1a1a1c"          # fired resistor ink: black, under the green glaze
 PACKAGE_HEX = "#8a8f96"          # header / package base under the substrate
 #: a bare chip-and-wire die (its own wire bonds, or pads on a die-pad layer) with no
 #: height of its own in the component models: a typical die thickness
@@ -199,6 +202,9 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
     surf = []                                    # (geometry, top z mm)
     from shapely.ops import unary_union as _uu0
     sub_geom = _uu0(sub_polys) if sub_polys else None
+    res_inks = F.resistor_ink_layers(library)
+    term = F.resistor_termination_layer(library)
+    levels = {}
     for n in sorted(film_layers):
         if n in bond_layers:
             continue
@@ -215,11 +221,13 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
             continue
         # only layers actually printed here take a place in the stack
         t = _mm(thick[str(n)])
-        zb, zt = z, z + t
-        z = zt
+        # inks on their termination conductor, one level; glaze on the ink
+        zb, zt = F.film_level(n, z, t, levels, res_inks, glazes, term)
+        z = max(z, zt)
         surf.append((geom, zt))
         lay = library.layers[n]
         colour = (GLAZE_HEX if n in glazes else DIELECTRIC_HEX if n == diel
+                  else RES_INK_HEX if n in res_inks
                   else _hex(F._rgb01(lay.color)))
         name = _safe(f"{lay.name} L{n}")
         # off the substrate (a header pin): a post from the substrate's
@@ -246,7 +254,10 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
     if sub_polys:
         from shapely.ops import unary_union as _uu
         sub_box = _uu(sub_polys).bounds         # DBU
-    part_cmds = [{"command": "component.create", "params": {"name": "Parts", "activate": True}}]
+    #: extruded parts, one component per colour: bare dies, chip capacitors, the rest
+    part_groups = {g: [{"command": "component.create", "params": {"name": g, "activate": True}}]
+                   for g in ("Dies", "Capacitors", "Parts")}
+    part_hex = {"Dies": DIE_HEX, "Capacitors": CAP_HEX, "Parts": COMPONENT_HEX}
     pkg_cmds = [{"command": "component.create", "params": {"name": "Package", "activate": True}}]
     model_batches = []
     model_encloses = []
@@ -325,15 +336,18 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
                             "operation": "new", "body_name": name}})
             continue
         base = F._rest_z(surf, fx0, fy0, fx1, fy1)
+        is_die = any(sh.layer in bond_layers for sh in c.shapes) or F._is_bare_die(library, cn)
+        rgb = F.component_rgb(library, cn, label, die=is_die)
+        group = ("Dies" if rgb == F.DIE_RGB else "Capacitors" if rgb == F.CAP_RGB else "Parts")
         if "height_um" in entry:
             h = _mm(float(entry["height_um"]))
-        elif any(sh.layer in bond_layers for sh in c.shapes) or F._is_bare_die(library, cn):
+        elif is_die:
             # a bare die (bonds in it or on the board); transistors and
             # diodes half an IC's height
             h = _mm(F.die_height_um(library, cn, label))
         else:
             h = _mm(DEFAULT_COMPONENT_HEIGHT_UM)
-        part_cmds.append(
+        part_groups[group].append(
             {"command": "solid.box",
              "params": {"length": _mm(fx1 - fx0), "width": _mm(fy1 - fy0), "height": h,
                         "corner": [_mm(fx0), _mm(fy0), round(base, 5)],
@@ -342,9 +356,10 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
     if len(pkg_cmds) > 1:
         batches.append(("Package", pkg_cmds + _close_component("Package", PACKAGE_HEX), None))
     batches += model_batches
-    if len(part_cmds) > 1:
-        batches.append((f"{len(part_cmds) - 1} parts",
-                        part_cmds + _close_component("Parts", COMPONENT_HEX), None))
+    for g, cmds in part_groups.items():
+        if len(cmds) > 1:
+            batches.append((f"{len(cmds) - 1} {g.lower()}",
+                            cmds + _close_component(g, part_hex[g]), None))
 
     # an inserted header model has its own pins: the stand-in posts go
     if any(model_encloses):

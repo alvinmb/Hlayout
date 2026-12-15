@@ -60,8 +60,16 @@ _MAX_DEPTH = 64
 #: How far a wire bond's loop rises above the bond layer, in microns,
 #: unless the bond rules carry their own ``loop_height``.
 _DEFAULT_LOOP_HEIGHT_UM = 250.0
-#: Colour for an extruded component body (RGB 0..1).
+#: Colour for an extruded component body (RGB 0..1) -- one that is neither
+#: a bare die nor a chip capacitor.
 _COMPONENT_RGB = (0.15, 0.15, 0.17)
+#: A bare silicon die (transistor, diode or IC chip): silicon grey.
+DIE_RGB = (0.50, 0.53, 0.58)
+#: A ceramic chip capacitor body: tan.
+CAP_RGB = (0.80, 0.66, 0.45)
+#: Fired thick-film resistor ink, whatever its sheet resistance or the
+#: ink layer's canvas colour: black (the green glaze goes over it).
+RES_INK_RGB = (0.10, 0.10, 0.11)
 #: Fired alumina / ceramic substrate (RGB 0..1) -- white.
 _SUBSTRATE_RGB = (0.97, 0.97, 0.95)
 #: Substrate thickness when the thermal setup doesn't give one (microns).
@@ -147,11 +155,16 @@ def glaze_layers(library):
 
 def isolated_pad_layers(library):
     """Wire-bond rules' isolated pad layers (die pads, header pins): part
-    of a component's own body, never a printed film on the substrate."""
+    of a component's own body, never a printed film on the substrate.
+    The dielectric layer is never one, even if the bond rules list it: it
+    is printed film, and a printed resistor's keep-out drawn on it would
+    otherwise make every resistor cell a die (a 0.6 mm grey block)."""
     try:
-        return {int(n) for n in load_bond_rules(library).get("die_pad_layers", [])}
+        out = {int(n) for n in load_bond_rules(library).get("die_pad_layers", [])}
     except Exception:
         return set()
+    out.discard(dielectric_layer(library))
+    return out
 
 
 def _rgb01(hex_color: str):
@@ -585,6 +598,59 @@ def _die_pad_count(library, cell_name) -> int:
     return walk(cell_name) if pads else 0
 
 
+_CAP_REF = re.compile(r"(?i)^C\d")
+
+
+def resistor_ink_layers(library) -> set:
+    """The printed resistor ink layers (Resistor Geometry rules' ink map)."""
+    try:
+        from .techfile import load_resistor_geometry_rules
+        ink = load_resistor_geometry_rules(library).get("ink_layers") or {}
+        return {int(v) for v in ink.values()
+                if isinstance(v, int) and not isinstance(v, bool) and v >= 0}
+    except Exception:
+        return set()
+
+
+def resistor_termination_layer(library):
+    """The conductor printed resistors terminate on (Resistor Geometry
+    rules), or None."""
+    try:
+        n = load_resistor_geometry_rules(library).get("conductor_layer")
+        return int(n) if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+    except Exception:
+        return None
+
+
+def film_level(n, z, t, levels, res_inks, glazes, term):
+    """(bottom, top) of film layer ``n`` (thickness ``t``) in the print
+    stack, where ``z`` is the stack top so far. A resistor ink sits on its
+    termination conductor (all inks on one level, not one on another); the
+    glaze sits on the ink. Everything else stacks in layer order.
+    ``levels`` records each layer's (bottom, top) as it is placed."""
+    if n in res_inks:
+        base = levels[term][1] if term in levels else z
+    elif n in glazes and any(k in levels for k in res_inks):
+        base = max(levels[k][1] for k in res_inks if k in levels)
+    else:
+        base = z
+    levels[n] = (base, base + t)
+    return levels[n]
+
+
+def component_rgb(library, cell_name, label: str = "", die: Optional[bool] = None):
+    """3D colour of an extruded part: a bare die silicon grey (DIE_RGB), a
+    chip capacitor (ref C<n>, or a cell named CAP...) tan (CAP_RGB), any
+    other part dark (_COMPONENT_RGB)."""
+    if die is None:
+        die = _is_bare_die(library, cell_name)
+    if die:
+        return DIE_RGB
+    if _CAP_REF.match((label or "").strip()) or "cap" in (cell_name or "").lower():
+        return CAP_RGB
+    return _COMPONENT_RGB
+
+
 def is_discrete_die(library, cell_name, label: str = "") -> bool:
     """A transistor or diode die: its ref des is Q/D/CR/Z/ZD/TR/VD/VT<n>;
     with no ref des, a die with 3 pads or fewer."""
@@ -738,6 +804,7 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
                    - keepout_layers(library))
     diel = dielectric_layer(library)
     glazes = glaze_layers(library)
+    res_inks = resistor_ink_layers(library)
     # Pad layers (any layer carrying numbered pads -- package footprint
     # lands, module I/O pads) are drawn in the 2nd routing conductor's
     # colour: they're the same printed metal, so they should read as such
@@ -803,10 +870,14 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
             film_geoms[n] = g
     z = 0.0
     stack = []                       # (layer_n, z_bottom_mm, z_top_mm)
+    # every resistor ink is printed straight onto the substrate and its
+    # terminations: all inks share one level, not one stacked on another
+    term = resistor_termination_layer(library)
+    levels = {}
     for n in sorted(film_geoms):
-        t_mm = _mm(thick[str(n)])
-        stack.append((n, z, z + t_mm))
-        z += t_mm
+        zb, zt = film_level(n, z, _mm(thick[str(n)]), levels, res_inks, glazes, term)
+        stack.append((n, zb, zt))
+        z = max(z, zt)
     stack_top = z
 
     lines = [_HEADER.format(design=library.name, cell=cell_name,
@@ -824,6 +895,8 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
             rgb = _GLAZE_RGB
         elif n == diel:
             rgb = _DIELECTRIC_RGB
+        elif n in res_inks:
+            rgb = RES_INK_RGB
         elif pad_rgb is not None and n in pad_layers:
             rgb = pad_rgb
         else:
@@ -969,9 +1042,10 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
             continue
         x0, y0, x1, y1 = bb
         corners = [xf((x0, y0)), xf((x1, y0)), xf((x1, y1)), xf((x0, y1))]
+        is_die = _carries_bonds(library, cn, bond_layers) or _is_bare_die(library, cn)
         if "height_um" in entry:
             h_mm = _mm(float(entry["height_um"]))
-        elif _carries_bonds(library, cn, bond_layers) or _is_bare_die(library, cn):
+        elif is_die:
             # a bare die (bonds drawn in it or on the board); transistors
             # and diodes half an IC's height
             h_mm = _mm(die_height_um(library, cn, label))
@@ -980,8 +1054,8 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
         lines.append(f"# --- component {cn} (extrude {h_mm:.4f} mm) ---")
         lines.append(f"_sh = Part.Face({_ring_literal(corners, 0.0)}).extrude(V(0,0,{h_mm:.5f}))")
         lines.append(f"_sh.translate(V(0, 0, {base_expr}))")
-        lines.append(f"_add({obj_name!r}, _sh, "
-                     f"({_COMPONENT_RGB[0]},{_COMPONENT_RGB[1]},{_COMPONENT_RGB[2]}))")
+        _rgb = component_rgb(library, cn, label, die=is_die)
+        lines.append(f"_add({obj_name!r}, _sh, ({_rgb[0]},{_rgb[1]},{_rgb[2]}))")
         n_comp += 1
 
     # wire bonds -- raised loops, built LAST so each end lands on the
