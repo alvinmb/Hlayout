@@ -203,6 +203,7 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
     from shapely.ops import unary_union as _uu0
     sub_geom = _uu0(sub_polys) if sub_polys else None
     res_inks = F.resistor_ink_layers(library)
+    finishes = F.load_layer_3d_colours(library)
     term = F.resistor_termination_layer(library)
     levels = {}
     for n in sorted(film_layers):
@@ -229,6 +230,8 @@ def build_batches(library, cell_name: str, *, layer_thickness=None, component_mo
         colour = (GLAZE_HEX if n in glazes else DIELECTRIC_HEX if n == diel
                   else RES_INK_HEX if n in res_inks
                   else _hex(F._rgb01(lay.color)))
+        # the layer's chosen 3D finish (Setup > Thicknesses), if any
+        colour = _hex(F.film_rgb(library, n, F._rgb01(colour), finishes))
         name = _safe(f"{lay.name} L{n}")
         # off the substrate (a header pin): a post from the substrate's
         # underside -- the package base -- up to this film's top

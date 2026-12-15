@@ -51,6 +51,7 @@ from .techfile import (
     load_bond_rules,
     load_component_models,
     load_layer_thickness,
+    load_layer_3d_colours,
     load_dielectric_rules,
     load_resistor_geometry_rules,
     load_thermal_rules,
@@ -612,6 +613,43 @@ def resistor_ink_layers(library) -> set:
         return set()
 
 
+#: 3D finishes a printed layer can be given (Setup > Technology Properties >
+#: Thicknesses, 3D colour): key -> (label, RGB 0..1, or None for the layer's
+#: own canvas colour). "auto" picks by the layer's role (film_rgb).
+FILM_FINISHES = {
+    "auto": ("Auto", None),
+    "screen": ("Screen colour", None),
+    "silver": ("Silver (PdAg)", (0.76, 0.77, 0.79)),
+    "gold": ("Gold (Au)", (0.83, 0.69, 0.22)),
+    "ptag": ("Platinum-silver (PtAg)", (0.68, 0.69, 0.71)),
+    "copper": ("Copper", (0.72, 0.45, 0.20)),
+    "ink": ("Resistor black", (0.10, 0.10, 0.11)),
+    "glaze": ("Glaze green", (0.20, 0.72, 0.35)),
+    "dielectric": ("Dielectric blue", (0.624, 0.827, 1.0)),
+}
+
+
+def film_rgb(library, n, auto_rgb, choices=None):
+    """3D colour of printed layer ``n``: its chosen finish (choices, else
+    the saved Setup setting), or ``auto_rgb`` -- the role-based colour the
+    exporter worked out -- for "auto"; "screen" is the canvas colour."""
+    if choices is None:
+        try:
+            choices = load_layer_3d_colours(library)
+        except Exception:
+            choices = {}
+    key = choices.get(str(n), "auto")
+    if key == "screen":
+        try:
+            return _rgb01(library.layers[n].color)
+        except Exception:
+            return auto_rgb
+    fin = FILM_FINISHES.get(key)
+    if fin is None or fin[1] is None:
+        return auto_rgb
+    return fin[1]
+
+
 def resistor_termination_layer(library):
     """The conductor printed resistors terminate on (Resistor Geometry
     rules), or None."""
@@ -805,6 +843,7 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
     diel = dielectric_layer(library)
     glazes = glaze_layers(library)
     res_inks = resistor_ink_layers(library)
+    finishes = load_layer_3d_colours(library)
     # Pad layers (any layer carrying numbered pads -- package footprint
     # lands, module I/O pads) are drawn in the 2nd routing conductor's
     # colour: they're the same printed metal, so they should read as such
@@ -816,7 +855,7 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
         from .techfile import load_route_rules
         lb = load_route_rules(library).get("layer_b")
         if isinstance(lb, int) and 0 <= lb < len(library.layers):
-            pad_rgb = _rgb01(library.layers[lb].color)
+            pad_rgb = film_rgb(library, lb, _rgb01(library.layers[lb].color), finishes)
     except Exception:
         pad_rgb = None
     pad_layers = {sh.layer for c in library.cells.values() for sh in c.shapes
@@ -901,6 +940,7 @@ def write_freecad_macro(library: Library, cell_name: str, path: str, *,
             rgb = pad_rgb
         else:
             rgb = _rgb01(library.layers[n].color)
+        rgb = film_rgb(library, n, rgb, finishes)
         transp = (_GLAZE_TRANSPARENCY if n in glazes
                   else _DIELECTRIC_TRANSPARENCY if n == diel else 0)
         lines.append(f"# --- layer {n} ({library.layers[n].name}) : "

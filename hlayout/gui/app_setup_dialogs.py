@@ -21,6 +21,7 @@ from ..io.techfile import (
     load_bond_rules,
     load_dielectric_rules,
     load_layer_thickness,
+    load_layer_3d_colours,
     load_refdes_annotation_layer,
     load_resistor_geometry_rules,
     load_route_rules,
@@ -28,6 +29,7 @@ from ..io.techfile import (
     save_bond_rules,
     save_dielectric_rules,
     save_layer_thickness,
+    save_layer_3d_colours,
     save_refdes_annotation_layer,
     save_resistor_geometry_rules,
     save_route_rules,
@@ -1066,6 +1068,10 @@ class SetupDialogsMixin:
         lib = self.session.library
         saved = load_layer_thickness(lib)
         seeded = default_layer_thickness(lib)
+        from ..io.freecadio import FILM_FINISHES
+        finishes = load_layer_3d_colours(lib)
+        fin_labels = [lab for lab, _rgb in FILM_FINISHES.values()]
+        fin_key = {lab: k for k, (lab, _rgb) in FILM_FINISHES.items()}
         drawn = {sh.layer for c in lib.cells.values() for sh in c.shapes}
         rows_layers = sorted(
             set(drawn) | {int(k) for k in saved} | {int(k) for k in seeded})
@@ -1074,7 +1080,11 @@ class SetupDialogsMixin:
             parent,
             text="Fired-film thickness in microns for each printed layer, in "
                  "print order (top row is fired first). Blank = not a physical "
-                 "film -- skipped in the 3D export.",
+                 "film -- skipped in the 3D export. 3D colour: how the film "
+                 "looks in the FreeCAD and SolidCraft exports -- a conductor's "
+                 "metal (silver PdAg, gold Au, ...); Auto colours by role "
+                 "(resistor ink black, glaze green, dielectric blue, else the "
+                 "layer's screen colour).",
             wraplength=360, justify="left").pack(anchor="w", padx=12, pady=(12, 6))
 
         if not rows_layers:
@@ -1088,7 +1098,7 @@ class SetupDialogsMixin:
 
         list_frame = ttk.Frame(parent)
         list_frame.pack(fill="both", expand=True, padx=(12, 0))
-        canvas = tk.Canvas(list_frame, highlightthickness=0, width=320, height=280)
+        canvas = tk.Canvas(list_frame, highlightthickness=0, width=520, height=280)
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
         inner = ttk.Frame(canvas)
         inner.bind("<Configure>",
@@ -1100,7 +1110,9 @@ class SetupDialogsMixin:
 
         ttk.Label(inner, text="Layer", width=22).grid(row=0, column=0, sticky="w")
         ttk.Label(inner, text="µm").grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(inner, text="3D colour").grid(row=0, column=2, sticky="w", padx=6)
         vars_by_layer = {}
+        fin_vars = {}
         for i, n in enumerate(rows_layers, start=1):
             lname = lib.layers[n].name if n < len(lib.layers) else f"L{n}"
             ttk.Label(inner, text=f"L{n}  {lname}", width=22).grid(
@@ -1110,6 +1122,11 @@ class SetupDialogsMixin:
             ttk.Entry(inner, textvariable=v, width=8).grid(
                 row=i, column=1, sticky="w", padx=6, pady=1)
             vars_by_layer[n] = v
+            fv = tk.StringVar(value=FILM_FINISHES.get(finishes.get(str(n), "auto"),
+                                                      FILM_FINISHES["auto"])[0])
+            ttk.Combobox(inner, textvariable=fv, values=fin_labels, state="readonly",
+                         width=22).grid(row=i, column=2, sticky="w", padx=6, pady=1)
+            fin_vars[n] = fv
 
         ttk.Button(
             parent, text="Reset to heuristic",
@@ -1132,6 +1149,8 @@ class SetupDialogsMixin:
                 if t > 0:
                     out[str(n)] = t
             save_layer_thickness(lib, out)
+            save_layer_3d_colours(lib, {n: fin_key.get(fv.get(), "auto")
+                                        for n, fv in fin_vars.items()})
             self.status.set(
                 f"layer thicknesses saved ({len(out)} printed film(s))")
             return None

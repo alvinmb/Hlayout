@@ -512,3 +512,33 @@ def test_dielectric_is_never_a_die_pad_layer_in_3d():
         for c in cmds:
             if c["command"] == "solid.box":
                 assert not re_r.match(c["params"].get("body_name", "")), c["params"]["body_name"]
+
+
+def test_layer_3d_colour_is_a_selection_both_exports(tmp_path):
+    """Setup > Thicknesses 3D colour: a conductor given Gold (Au) is gold in
+    the FreeCAD macro and in SolidCraft; Auto keeps the role colour;
+    Screen colour is the canvas colour; the choice is saved with the design."""
+    from hlayout.io import freecadio as F, solidcraftio as SC
+    from hlayout.io.techfile import load_layer_3d_colours, save_layer_3d_colours
+    s = _hybrid()
+    lib = s.library
+    save_layer_3d_colours(lib, {3: "gold", 5: "auto"})
+    assert load_layer_3d_colours(lib) == {"3": "gold"}           # auto not stored
+    gold = F.FILM_FINISHES["gold"][1]
+    assert F.film_rgb(lib, 3, (0.1, 0.2, 0.3)) == gold
+    assert F.film_rgb(lib, 5, (0.1, 0.2, 0.3)) == (0.1, 0.2, 0.3)
+    save_layer_3d_colours(lib, {3: "screen"})
+    assert F.film_rgb(lib, 3, (0.1, 0.2, 0.3)) == F._rgb01(lib.layers[3].color)
+    save_layer_3d_colours(lib, {3: "gold"})
+    mp = str(tmp_path / "g.FCMacro")
+    F.write_freecad_macro(lib, "TOP", mp)
+    txt = open(mp).read()
+    assert "(%.4f,%.4f,%.4f)" % gold in txt
+    looks = {}
+    for _n, cmds, _x in SC.build_batches(lib, "TOP"):
+        for c in cmds:
+            if c["command"] == "appearance.assign":
+                for comp in c["params"]["components"]:
+                    looks[comp] = c["params"]["color"]
+    l3 = [v for k, v in looks.items() if k.endswith(" L3")]
+    assert l3 == [SC._hex(gold)]

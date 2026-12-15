@@ -1488,6 +1488,47 @@ def save_layer_thickness(library: Library, thickness: dict) -> None:
     library.tech_params[LAYER_THICKNESS_KEY] = json.dumps(payload)
 
 
+# --- 3D export: per-layer colour (finish) -----------------------------------
+#
+# {str(layer): finish key} -- what a printed film looks like in the FreeCAD
+# and SolidCraft exports (freecadio.FILM_FINISHES: auto, screen, silver,
+# gold, ptag, copper, ink, glaze, dielectric). A layer not listed is "auto".
+LAYER_3D_COLOUR_KEY = "layer_3d_colour"
+
+
+def load_layer_3d_colours(library: Library) -> dict:
+    """{str(layer): finish key} from library.tech_params ({} if none)."""
+    raw = library.tech_params.get(LAYER_3D_COLOUR_KEY)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k, v in data.items():
+        try:
+            out[str(int(k))] = str(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def save_layer_3d_colours(library: Library, colours: dict) -> None:
+    """Save {layer: finish key}; "auto" entries are left out."""
+    payload = {}
+    for k, v in (colours or {}).items():
+        try:
+            k = str(int(k))
+        except (TypeError, ValueError):
+            continue
+        if v and str(v) != "auto":
+            payload[k] = str(v)
+    library.tech_params[LAYER_3D_COLOUR_KEY] = json.dumps(payload)
+
+
 # --- 3D / FreeCAD export: per-component-cell 3D representation -------------
 #
 # Each placed cell instance is shown in the 3D export as either a flat
