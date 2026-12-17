@@ -13,6 +13,16 @@
 # Windows gets two downloads: the Inno Setup installer and a portable
 # 64-bit zip (HLayout-<v>-windows-x64-portable.zip) that runs from any
 # folder and keeps its settings beside hlayout.exe (hlayout/userdir.py).
+#
+# Code signing (SignPath Foundation, see README "Code signing policy"):
+# release builds are signed in two rounds -- hlayout.exe first, so the
+# portable zip and the installer carry the signed exe, then the installer
+# itself. Each request waits for manual approval in SignPath. It is off
+# until the repository variables SIGNPATH_ORGANIZATION_ID,
+# SIGNPATH_PROJECT_SLUG and SIGNPATH_POLICY_SLUG and the secret
+# SIGNPATH_API_TOKEN are set (Settings > Secrets and variables > Actions);
+# until then releases build unsigned, as before. Test builds (no tag) are
+# never sent for signing. Artifact configurations: packaging/windows/signpath/.
 on:
   push:
     tags:
@@ -49,6 +59,8 @@ jobs:
     runs-on: windows-latest
     env:
       HLAYOUT_VERSION: ${{ needs.version.outputs.version }}
+      # sign only release builds, and only once SignPath is set up
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.ref_type == 'tag' || github.event.inputs.release_tag != '') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,6 +69,36 @@ jobs:
           architecture: x64
       - run: pip install -r requirements.txt pyinstaller
       - run: pyinstaller packaging/hlayout.spec
+
+      # --- signing round 1: hlayout.exe -----------------------------------
+      - name: Upload unsigned hlayout.exe
+        if: env.SIGN == 'true'
+        id: unsigned-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: hlayout-exe-unsigned
+          path: dist/hlayout/hlayout.exe
+          if-no-files-found: error
+      - name: Sign hlayout.exe (SignPath)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: hlayout-exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200   # manual approval
+          output-artifact-directory: signed-exe
+      - name: Use the signed hlayout.exe
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item -Force signed-exe\hlayout.exe dist\hlayout\hlayout.exe
+          Get-AuthenticodeSignature dist\hlayout\hlayout.exe | Format-List Status, SignerCertificate
+
       - name: Build portable 64-bit zip
         shell: pwsh
         run: |
@@ -72,6 +114,36 @@ jobs:
         with:
           path: packaging/windows/installer.iss
           options: /DMyAppVersion=${{ needs.version.outputs.version }}
+
+      # --- signing round 2: the installer ---------------------------------
+      - name: Upload unsigned installer
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: hlayout-setup-unsigned
+          path: dist-installers/*-windows-setup.exe
+          if-no-files-found: error
+      - name: Sign the installer (SignPath)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: hlayout-installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-setup
+      - name: Use the signed installer
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item -Force signed-setup\*-windows-setup.exe dist-installers\
+          Get-ChildItem dist-installers\*-windows-setup.exe | Get-AuthenticodeSignature | Format-List Path, Status
+
       - uses: actions/upload-artifact@v4
         with:
           name: hlayout-windows-installer

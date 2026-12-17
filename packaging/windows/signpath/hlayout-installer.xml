@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration, slug: hlayout-installer
+     Round 2 of the release build: the GitHub artifact is a zip holding the
+     Inno Setup installer HLayout-<version>-windows-setup.exe (built from
+     the already signed hlayout.exe).
+     Paste into SignPath: Project > Artifact configurations > New. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="HLayout-*-windows-setup.exe" product-name="HLayout">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

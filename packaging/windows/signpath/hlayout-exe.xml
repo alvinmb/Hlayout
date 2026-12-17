@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration, slug: hlayout-exe
+     Round 1 of the release build (.github/workflows/build-installers.yml):
+     the GitHub artifact is a zip holding the PyInstaller hlayout.exe.
+     Paste into SignPath: Project > Artifact configurations > New. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="hlayout.exe" product-name="HLayout">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
