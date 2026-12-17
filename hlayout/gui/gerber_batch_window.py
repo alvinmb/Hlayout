@@ -434,7 +434,10 @@ class GerberBatchWindow(JobListMixin, tk.Toplevel):
         if not written:
             dialogs.show_info("Quick Export", "No visible layers had any data to export.", parent=self)
             return
+        from ..io.gerberio import gerber_job_path
         names = "\n".join(f"  L{n}: {os.path.basename(p)}" for n, p in written)
+        names += (f"\n  job: {os.path.basename(gerber_job_path(path))} "
+                  "(KiCad GerbView: File > Open Gerber Job File)")
         note = (f"\n\n{skipped_text} text shape(s) were skipped -- "
                 f"Gerber has no text primitive." if skipped_text else "")
         dialogs.show_info("Quick Export",

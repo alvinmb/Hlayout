@@ -1496,6 +1496,9 @@ class CommandInterpreter:
             msg += f" at {scale:g}X"
         if skipped_text:
             msg += f" ({skipped_text} text shape(s) skipped -- Gerber has no text primitive)"
+        from ..io.gerberio import gerber_job_path
+        msg += (f"; job file {os.path.basename(gerber_job_path(prefix))} "
+                "(KiCad GerbView: File > Open Gerber Job File)")
         return msg
 
     def _cmd_freecad(self, args):

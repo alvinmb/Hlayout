@@ -122,7 +122,12 @@ def _merged_layer_rings(library: Library, cell, layer_n: int) -> List[List[Tuple
     uses -- see module docstring. Each returned ring is a closed point
     list (float DBU), holes already bridged in. Empty if the layer has
     no such geometry."""
-    geom = layer_to_shapely_flattened(library, cell, layer_n)
+    # the dielectric: only its generated fill is printed (the drawn shapes
+    # are the fill's boundary and keep-outs -- see gerberio.printed_filter)
+    from .gerberio import DIELECTRIC_FILL_DATATYPE, printed_filter
+    diel, _keep = printed_filter(library)
+    geom = layer_to_shapely_flattened(
+        library, cell, layer_n, datatype=DIELECTRIC_FILL_DATATYPE if layer_n == diel else None)
     if geom is None or geom.is_empty:
         return []
     if geom.geom_type == "Polygon":
@@ -301,7 +306,11 @@ def write_dxf(library: Library, cell_name: str, path: str,
     if layers is not None:
         candidate_layers = [n for n in layers if 0 <= n < NUM_LAYERS]
     else:
-        candidate_layers = [n for n in range(NUM_LAYERS) if library.layers[n].visible]
+        from .gerberio import printed_filter
+        _diel, _keep = printed_filter(library)
+        # keep-out layers only mark areas: out unless asked for by number
+        candidate_layers = [n for n in range(NUM_LAYERS)
+                            if library.layers[n].visible and n not in _keep]
 
     poly_rings: Dict[int, List[List[Tuple[float, float]]]] = {}
     for n in candidate_layers:

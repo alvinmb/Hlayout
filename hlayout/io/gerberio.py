@@ -37,6 +37,11 @@ Format conventions:
     aperture set has no projecting/flush line cap concept), which is
     noted here since it's a real, if usually cosmetic, fidelity gap at
     the very ends of a trace.
+  * X2 attributes: each file's header names what it is (%TF.FileFunction,
+    %TF.FilePolarity, %TF.GenerationSoftware, %TF.CreationDate,
+    %TF.ProjectId), and a Gerber job file ``<prefix>.gbrjob`` (Ucamco X2
+    job format, JSON) lists every file of the export in print order --
+    KiCad's GerbView loads the whole set with File > Open Gerber Job File.
   * Text: **not exported** -- Gerber has no native text primitive, and
     approximating letterforms as flashed geometry is out of scope; text
     layers meant for fabrication should be redrawn as a path/polygon
@@ -65,6 +70,30 @@ _GERBER_UNITS_PER_DBU = 1000
 _MAX_DEPTH = 64
 
 
+#: The generated dielectric fill's datatype (Generate Dielectric Fill); on
+#: the dielectric layer only this is printed -- see printed_filter().
+DIELECTRIC_FILL_DATATYPE = 1
+
+
+def printed_filter(library: Library):
+    """(dielectric layer or None, keep-out layers) for artwork export. On
+    the dielectric layer only the generated fill (datatype 1) is printed:
+    the shapes drawn there (datatype 0) are the fill's inputs -- its
+    boundary and the keep-out areas round components and printed
+    resistors -- never artwork. Keep-out layers (the resistor keep-out
+    layer, the Dielectric Fill rules' extra keep-out layers, any layer
+    named keep-out) only mark areas and are left out of an export unless
+    asked for by number."""
+    try:
+        from .freecadio import dielectric_layer, keepout_layers
+        diel = dielectric_layer(library)
+        keep = set(keepout_layers(library))
+    except Exception:
+        return None, set()
+    diel = diel if isinstance(diel, int) and diel >= 0 else None
+    return diel, keep
+
+
 def _flatten_layer_data(library: Library, cell_name: str,
                          layers: Optional[List[int]] = None):
     """Walk the Sref hierarchy starting at ``cell_name``, applying each
@@ -85,6 +114,7 @@ def _flatten_layer_data(library: Library, cell_name: str,
     paths: Dict[int, List[Tuple[List[Tuple[float, float]], float]]] = {}
     skipped_text = 0
     explicit = set(layers) if layers is not None else None
+    diel, keepouts = printed_filter(library)
 
     def walk(name, transform, scale, depth):
         nonlocal skipped_text
@@ -94,6 +124,14 @@ def _flatten_layer_data(library: Library, cell_name: str,
         for shape in cell.shapes:
             layer = library.layers[shape.layer]
             if not (layer.visible or (explicit is not None and shape.layer in explicit)):
+                continue
+            # dielectric: only the generated fill is printed -- the drawn
+            # boundary and keep-outs round parts and resistors are not
+            if shape.layer == diel and int(getattr(shape, "datatype", 0) or 0) != \
+                    DIELECTRIC_FILL_DATATYPE:
+                continue
+            # keep-out layers only mark areas: out unless named in ``layers``
+            if shape.layer in keepouts and explicit is None:
                 continue
             if isinstance(shape, (Rectangle, Polygon)):
                 pts = [transform(p) for p in shape.points]
@@ -122,10 +160,60 @@ def _safe_layer_slug(layer) -> str:
     return slug or f"layer{layer.number}"
 
 
-def _write_layer_file(path, layer, polys, paths, scale: float = 1.0):
+def _x2(value) -> str:
+    """A value safe inside an X2 attribute field (no , * % or newlines)."""
+    return re.sub(r"[,*%\r\n]+", "_", str(value)).strip() or "_"
+
+
+def layer_file_function(library: Library, n: int) -> str:
+    """The X2 .FileFunction of layer ``n``'s Gerber file: the two route
+    conductors are Copper L1 (1st, printed first) and L2; the substrate,
+    the dielectric, resistor glaze and inks, keep-outs and any other film
+    are Other,<what it is>."""
+    try:
+        from .techfile import load_route_rules
+        rr = load_route_rules(library)
+        la, lb = rr.get("layer_a"), rr.get("layer_b")
+    except Exception:
+        la = lb = None
+    if n == la:
+        return "Copper,L1,Top"
+    if n == lb:
+        return "Copper,L2,Bot"
+    try:
+        from . import freecadio as F
+        if n in F.substrate_layers(library):
+            return "Other,Substrate"
+        if n == F.dielectric_layer(library):
+            return "Other,Dielectric"
+        if n in F.glaze_layers(library):
+            return "Other,Resistor glaze"
+        if n in F.resistor_ink_layers(library):
+            return f"Other,Resistor ink {_x2(library.layers[n].name)}"
+        if n in F.keepout_layers(library):
+            return f"Other,Keep-out {_x2(library.layers[n].name)}"
+    except Exception:
+        pass
+    return f"Other,{_x2(library.layers[n].name)}"
+
+
+def _x2_header(library, n, project=None, created=None) -> List[str]:
+    from .. import __version__
+    lines = [f"%TF.GenerationSoftware,HLayout,HLayout,{_x2(__version__)}*%"]
+    if created:
+        lines.append(f"%TF.CreationDate,{created}*%")
+    if project:
+        lines.append(f"%TF.ProjectId,{_x2(project[0])},{project[1]},{_x2(project[2])}*%")
+    lines.append(f"%TF.FileFunction,{layer_file_function(library, n)}*%")
+    lines.append("%TF.FilePolarity,Positive*%")
+    return lines
+
+
+def _write_layer_file(path, layer, polys, paths, scale: float = 1.0, x2=None):
     lines = [
         f"G04 HLayout Gerber RS-274X export -- layer {layer.number} ({layer.name}) *",
         f"G04 Artwork scale {scale:g}X (1X = actual size) *",
+    ] + list(x2 or []) + [
         "%FSLAX46Y46*%",
         "%MOMM*%",
         # A minimal aperture is required to be "selected" (Dnn) before
@@ -193,8 +281,65 @@ def check_gerber_scale(scale) -> float:
     return value
 
 
+def gerber_job_path(out_prefix: str) -> str:
+    """The Gerber job file an export with ``out_prefix`` writes."""
+    return f"{out_prefix}.gbrjob"
+
+
+def write_gerber_job(library: Library, cell_name: str, out_prefix: str, written,
+                     size_mm=(0.0, 0.0), scale: float = 1.0, project=None,
+                     created=None) -> str:
+    """Write the Gerber X2 job file (<out_prefix>.gbrjob, JSON) listing the
+    files ``written`` [(layer, path)] in print order, each with its
+    FileFunction and polarity, so KiCad's GerbView (File > Open Gerber Job
+    File) and fab tools load the whole set at once. Returns its path."""
+    import json
+    from .. import __version__
+    path = gerber_job_path(out_prefix)
+    base = os.path.dirname(os.path.abspath(path))
+    try:
+        from .techfile import load_route_rules
+        rr = load_route_rules(library)
+        n_cu = len({v for v in (rr.get("layer_a"), rr.get("layer_b"))
+                    if v is not None and any(n == v for n, _p in written)})
+    except Exception:
+        n_cu = 0
+    try:
+        from .freecadio import substrate_thickness_um
+        thick_mm = round(float(substrate_thickness_um(library)) * DBU_MM, 4)
+    except Exception:
+        thick_mm = None
+    name, guid, rev = project or (f"{library.name} {cell_name}", "", "1")
+    job = {
+        "Header": {
+            "GenerationSoftware": {"Vendor": "HLayout", "Application": "HLayout",
+                                   "Version": str(__version__)},
+            "CreationDate": created,
+        },
+        "GeneralSpecs": {
+            "ProjectId": {"Name": name, "GUID": guid, "Revision": rev},
+            "Size": {"X": round(size_mm[0], 4), "Y": round(size_mm[1], 4)},
+            "LayerNumber": n_cu,
+        },
+        "FilesAttributes": [
+            {"Path": os.path.relpath(os.path.abspath(f), base).replace(os.sep, "/"),
+             "FileFunction": layer_file_function(library, n),
+             "FilePolarity": "Positive"}
+            for n, f in written],
+    }
+    if thick_mm:
+        job["GeneralSpecs"]["BoardThickness"] = thick_mm
+    if scale != 1.0:
+        job["GeneralSpecs"]["Comment"] = f"Artwork at {scale:g}X (1X = actual size)"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(job, f, indent=2)
+        f.write("\n")
+    return path
+
+
 def write_gerber_layers(library: Library, cell_name: str, out_prefix: str,
-                         layers: Optional[List[int]] = None, scale: float = 1.0):
+                         layers: Optional[List[int]] = None, scale: float = 1.0,
+                         job: bool = True):
     """Write one Gerber RS-274X file per layer that has data in
     ``cell_name`` (after flattening every Sref), named
     ``<out_prefix>_L<NN>_<layer name>.gbr``.
@@ -217,6 +362,10 @@ def write_gerber_layers(library: Library, cell_name: str, out_prefix: str,
       written: [(layer_number, file_path), ...], in ascending layer order
       skipped_text: count of Text shapes that were not exported (see
         module docstring -- Gerber has no text primitive)
+
+    ``job`` (default on) also writes the Gerber X2 job file
+    ``<out_prefix>.gbrjob`` listing them (gerber_job_path()) -- open it in
+    KiCad's GerbView (File > Open Gerber Job File) to load the set.
     """
     if cell_name not in library.cells:
         raise ValueError(f"no such cell {cell_name!r}")
@@ -242,6 +391,18 @@ def write_gerber_layers(library: Library, cell_name: str, out_prefix: str,
             f"Gerber artwork at {scale:g}X reaches {extent:.0f} mm from the origin, "
             f"beyond the format's {_GERBER_MAX_MM:.0f} mm limit -- use a smaller scale")
     indices = sorted(set(polys.keys()) | set(paths.keys()))
+    import datetime
+    import uuid
+    created = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(
+        timespec="seconds")
+    project = (f"{library.name} {cell_name}",
+               str(uuid.uuid5(uuid.NAMESPACE_URL, f"hlayout:{library.name}:{cell_name}")),
+               "1")
+    xs = [c[0] for items in polys.values() for pts in items for c in pts] + \
+        [c[0] for items in paths.values() for pts, _w in items for c in pts]
+    ys = [c[1] for items in polys.values() for pts in items for c in pts] + \
+        [c[1] for items in paths.values() for pts, _w in items for c in pts]
+    size_mm = ((max(xs) - min(xs)) * DBU_MM, (max(ys) - min(ys)) * DBU_MM) if xs else (0.0, 0.0)
 
     written = []
     for n in indices:
@@ -253,8 +414,12 @@ def write_gerber_layers(library: Library, cell_name: str, out_prefix: str,
         if not p_list and not w_list:
             continue
         fname = f"{out_prefix}_L{n:02d}_{_safe_layer_slug(layer)}.gbr"
-        _write_layer_file(fname, layer, p_list, w_list, scale=scale)
+        _write_layer_file(fname, layer, p_list, w_list, scale=scale,
+                          x2=_x2_header(library, n, project, created))
         written.append((n, fname))
+    if job and written:
+        write_gerber_job(library, cell_name, out_prefix, written, size_mm=size_mm,
+                         scale=scale, project=project, created=created)
 
     return written, skipped_text
 

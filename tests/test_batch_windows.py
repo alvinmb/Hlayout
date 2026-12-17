@@ -154,8 +154,9 @@ def test_gerber_window_runs_relative_jobs_into_the_chosen_output_folder(tmp_path
             win.out_dir_var.set(str(chosen))
             win.jobs = [GerberExportJob(name="j1", out_prefix="board", layers=[0])]
             win._run_batch()
-            assert [p.name for p in chosen.iterdir()] and \
-                all(p.name.startswith("board_L00") for p in chosen.iterdir())
+            gbr = [p for p in chosen.iterdir() if p.suffix == ".gbr"]
+            assert gbr and all(p.name.startswith("board_L00") for p in gbr)
+            assert (chosen / "board.gbrjob").is_file()      # the job file, for KiCad
             # a non-default folder is remembered with the design...
             assert load_gerber_output_dir(app.session.library) == str(chosen)
             # ...and Default goes back to <current dir>/Gerber and forgets it
@@ -183,7 +184,7 @@ def test_gerber_window_scale_box_scales_the_run_and_is_remembered(tmp_path):
             win.scale_var.set("10X")
             win.jobs = [GerberExportJob(name="j1", out_prefix="board", layers=[0])]
             win._run_batch()
-            (f,) = list((tmp_path / "Gerber").iterdir())
+            (f,) = [p for p in (tmp_path / "Gerber").iterdir() if p.suffix == ".gbr"]
             assert "X10000000Y20000000D02*" in f.read_text()
             assert load_gerber_scale(app.session.library) == 10.0
             assert "10X" in win.status_var.get()
