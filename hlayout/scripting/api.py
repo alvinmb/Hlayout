@@ -551,7 +551,7 @@ class Session(
     def _checkpoint(self) -> None:
         if self._suspend_checkpoint:
             return
-        self._undo_stack.append(copy.deepcopy(self.library))
+        self._undo_stack.append(self._snapshot())
         if len(self._undo_stack) > self.UNDO_LIMIT:
             del self._undo_stack[0]
         self._redo_stack.clear()
@@ -678,16 +678,49 @@ class Session(
     def undo(self) -> bool:
         if not self._undo_stack:
             return False
-        self._redo_stack.append(copy.deepcopy(self.library))
+        self._redo_stack.append(self._snapshot())
         self._restore(self._undo_stack.pop())
         return True
 
     def redo(self) -> bool:
         if not self._redo_stack:
             return False
-        self._undo_stack.append(copy.deepcopy(self.library))
+        self._undo_stack.append(self._snapshot())
         self._restore(self._redo_stack.pop())
         return True
+
+    def _snapshot(self) -> Library:
+        """A frozen copy of the design for the undo / redo stacks -- as
+        good as copy.deepcopy(self.library), without copying what hasn't
+        changed. Each cell is pickled (C speed); a cell whose bytes equal
+        the last frozen copy's shares that copy, any other is copied anew
+        (pickle.loads, ~6x faster than deepcopy). Equal bytes are equal
+        content -- every shape, placement, name and stamp -- so nothing
+        changed is ever missed. Frozen copies are never edited: they
+        never become the live design (_restore copies a cell back in), so
+        sharing them between snapshots is safe."""
+        import pickle
+        lib = self.library
+        frozen = self.__dict__.setdefault("_frozen_cells", {})
+        cells, keys = {}, {}
+        for name, cell in lib.cells.items():
+            try:
+                key = pickle.dumps(cell, protocol=pickle.HIGHEST_PROTOCOL)
+            except Exception:            # can't pickle: always a fresh deep copy
+                key = None
+            hit = frozen.get(name)
+            if key is None or hit is None or hit[0] != key:
+                hit = (key, pickle.loads(key) if key is not None else copy.deepcopy(cell))
+                frozen[name] = hit
+            cells[name], keys[name] = hit[1], key
+        for name in [n for n in frozen if n not in lib.cells]:
+            del frozen[name]
+        snap = copy.copy(lib)                 # name, dbu, top cell, ... (immutable values)
+        snap.cells = cells
+        snap.layers = copy.deepcopy(lib.layers)
+        snap.tech_params = copy.deepcopy(lib.tech_params)
+        snap._undo_cell_keys = keys
+        return snap
 
     def _restore(self, snapshot: Library) -> None:
         # Copies the snapshot's contents into the *existing* self.library
@@ -712,14 +745,39 @@ class Session(
             dst.fill = src.fill
             dst.visible = src.visible
             dst.selectable = src.selectable
-        self.library.cells = snapshot.cells
+        keys = getattr(snapshot, "_undo_cell_keys", None)
+        if keys is None:                      # a whole-library copy: adopt it
+            self.library.cells = snapshot.cells
+        else:
+            # cells from a _snapshot() are frozen copies shared with other
+            # snapshots: never make one live. A live cell already equal to
+            # the snapshot's (same pickled bytes) stays as it is, and so
+            # does anything holding it; any other is copied back in.
+            import pickle
+            live = self.library.cells
+            cells = {}
+            for name, frozen_cell in snapshot.cells.items():
+                key, cur = keys.get(name), live.get(name)
+                same = False
+                if key is not None and cur is not None:
+                    try:
+                        same = pickle.dumps(cur, protocol=pickle.HIGHEST_PROTOCOL) == key
+                    except Exception:
+                        same = False
+                if same:
+                    cells[name] = cur
+                elif key is not None:
+                    cells[name] = pickle.loads(key)
+                else:
+                    cells[name] = copy.deepcopy(frozen_cell)
+            self.library.cells = cells
         self.library.top_cell_name = snapshot.top_cell_name
         # what the user has entered in the design's tools -- the Auto
         # Place settings and cell map, the resistor list and designs -- is
         # not geometry: undo / redo of an edit must not throw it away
         keep = {k: self.library.tech_params[k] for k in self.UNDO_KEEPS_PARAMS
                 if k in self.library.tech_params}
-        self.library.tech_params = dict(snapshot.tech_params)
+        self.library.tech_params = copy.deepcopy(snapshot.tech_params)
         self.library.tech_params.update(keep)
         if self.current_cell_name not in self.library.cells:
             self.current_cell_name = self.library.top_cell_name

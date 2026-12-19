@@ -177,3 +177,114 @@ def test_transform_geom_vectorised_is_bit_identical():
     g = geoms[1]
     assert _transform_geom(g, scalar_only).wkb == \
         _shapely_transform(lambda x, y, z=None: scalar_only((x, y)), g).wkb
+
+
+def _state(s):
+    """Everything undo restores, as bytes."""
+    import pickle
+    lib = s.library
+    keep = set(Session.UNDO_KEEPS_PARAMS)
+    return (lib.top_cell_name,
+            tuple((n, pickle.dumps(c)) for n, c in sorted(lib.cells.items())),
+            pickle.dumps({k: v for k, v in sorted(lib.tech_params.items()) if k not in keep}),
+            tuple((l.name, l.color, l.stipple, l.fill, l.visible, l.selectable)
+                  for l in lib.layers))
+
+
+def _edit_script(s):
+    """Edits of every kind: API calls, in-place edits after a checkpoint
+    (what the canvas does), edits inside a placed part, new cells, the
+    technology and a layer's style."""
+    yield lambda: s.new_cell("PART")
+    yield lambda: s.rect(3, 0, 0, 1000, 1000, pin="1")
+    yield lambda: s.new_cell("TOP")
+    yield lambda: s.sref("PART", (0, 0), label="U1")
+    yield lambda: s.sref("PART", (5000, 0), label="U2")
+    yield lambda: s.path(3, [(1000, 500), (5000, 500)], 300)
+
+    def drag():                                   # the canvas: checkpoint, then edit in place
+        s.checkpoint()
+        p = s.library.get_cell("TOP").shapes[0]
+        p.points = [(x, y + 200) for x, y in p.points]
+    yield drag
+
+    def edit_part():                              # an edit inside a placed part
+        s.checkpoint()
+        r = s.library.get_cell("PART").shapes[0]
+        r.points = [(x * 2, y) for x, y in r.points]
+    yield edit_part
+
+    def tech():
+        s.checkpoint()
+        s.library.tech_params["route_rules"] = {"layer_a": 3, "layer_b": 5, "clearance": 150}
+    yield tech
+
+    def style():
+        s.checkpoint()
+        s.library.layers[3].color = "#123456"
+    yield style
+    yield lambda: s.delete_last()
+    yield lambda: s.polygon(5, [(0, 0), (300, 0), (0, 300)])
+
+
+def _run_undo_redo(s):
+    states = [_state(s)]
+    for step in _edit_script(s):
+        step()
+        states.append(_state(s))
+    for k in range(len(states) - 1, 0, -1):       # undo all the way back
+        assert s.undo()
+        assert _state(s) == states[k - 1], f"undo to step {k - 1}"
+    assert not s.can_undo() or _state(s) == states[0]
+    for k in range(1, len(states)):               # and redo all the way forward
+        assert s.redo()
+        assert _state(s) == states[k], f"redo to step {k}"
+    # undo / edit / undo again: a frozen copy is never made live, so an
+    # in-place edit after an undo can't reach back into the history
+    s.undo()
+    s.undo()
+    mid = _state(s)
+    s.checkpoint()
+    sh = s.library.get_cell("TOP").shapes[0]
+    sh.points = [(x + 7, y) for x, y in sh.points]
+    s.undo()
+    assert _state(s) == mid
+    return states
+
+
+def test_incremental_undo_restores_every_state_exactly():
+    s = Session.new("T")
+    _run_undo_redo(s)
+
+
+def test_incremental_undo_matches_full_copy_undo(monkeypatch):
+    import copy
+    new = _run_undo_redo(Session.new("T"))
+    # the old undo: a deep copy of the whole library per checkpoint
+    monkeypatch.setattr(Session, "_snapshot", lambda self: copy.deepcopy(self.library))
+    old = _run_undo_redo(Session.new("T"))
+    assert new == old
+
+
+def test_incremental_undo_on_a_real_board():
+    import os
+    import random
+    import pytest
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "LAYOUT_EXAMPLES", "example_op_amp_C&W", "op_amp_C&W.gds")
+    if not os.path.exists(path):
+        pytest.skip("example design not present")
+    s = Session.open_design(path)
+    rnd = random.Random(7)
+    cells = [c for c in s.library.cells.values() if c.shapes]
+    states = [_state(s)]
+    for _ in range(12):
+        s.checkpoint()
+        c = rnd.choice(cells)
+        sh = rnd.choice(c.shapes)
+        if hasattr(sh, "points") and sh.points:
+            sh.points = [(x + rnd.randint(-50, 50), y) for x, y in sh.points]
+        states.append(_state(s))
+    for k in range(len(states) - 1, 0, -1):
+        s.undo()
+        assert _state(s) == states[k - 1]
