@@ -163,7 +163,37 @@ def _transform_geom(geom, point_transform):
     pure Python transform composes correctly regardless of how deep the
     Sref nesting is, with no matrix bookkeeping needed here."""
     _require_shapely()
+    # Fast path: the SREF transforms (core.hierarchy) are plain + - * on x
+    # and y, so they take whole numpy coordinate columns as they are --
+    # the same IEEE operations in the same order, element by element, so
+    # the result is bit-identical to the per-point path below, ~10x faster.
+    # A transform that can't take arrays (or returns the wrong shape)
+    # falls back to the per-point path.
+    try:
+        out = _shapely_vec_transform(geom, lambda a: _vec_apply(point_transform, a))
+        if out is not None:
+            return out
+    except Exception:
+        pass
     return _shapely_transform(lambda x, y, z=None: point_transform((x, y)), geom)
+
+
+def _vec_apply(point_transform, a):
+    import numpy as np
+    x, y = point_transform((a[:, 0].copy(), a[:, 1].copy()))
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.shape != (len(a),) or y.shape != (len(a),):
+        raise ValueError("not a vectorised result")
+    return np.column_stack((x, y))
+
+
+def _shapely_vec_transform(geom, fn):
+    try:
+        import shapely
+        return shapely.transform(geom, fn)          # shapely >= 2.0
+    except (ImportError, AttributeError):
+        return None
 
 
 def layer_geoms_flattened(library, cell, layer, point_transform=None, _depth=0,

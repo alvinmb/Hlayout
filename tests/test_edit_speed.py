@@ -111,3 +111,69 @@ def test_bond_landings_matches_bruteforce():
     top = s.library.top_cell_name
     for tol in (50.0, 400.0):
         assert s.bond_landings(cell_name=top, tol=tol) == _bond_landings_bruteforce(s, top, tol)
+
+
+def _two_pad_session():
+    s = Session.new("T")
+    s.new_cell("TOP")
+    s.rect(3, 0, 0, 1000, 1000, pin="1")
+    s.rect(3, 5000, 0, 6000, 1000, pin="2")
+    s.library.tech_params.setdefault("route_rules", {}).update(layer_a=3, layer_b=-1)
+    return s
+
+
+def test_net_tracer_is_shared_until_the_design_changes():
+    s = _two_pad_session()
+    t1 = s.net_tracer(layers=[3])
+    assert s.net_tracer(layers=[3]) is t1                 # same design: same tracer
+    a = t1.node_at(500, 500)
+    assert t1.dsu.find(a) != t1.dsu.find(t1.node_at(5500, 500))
+    s.path(3, [(1000, 500), (5000, 500)], 300)            # join the pads
+    t2 = s.net_tracer(layers=[3])
+    assert t2 is not t1
+    assert t2.dsu.find(t2.node_at(500, 500)) == t2.dsu.find(t2.node_at(5500, 500))
+    s.undo()                                              # back to apart
+    t3 = s.net_tracer(layers=[3])
+    assert t3.dsu.find(t3.node_at(500, 500)) != t3.dsu.find(t3.node_at(5500, 500))
+    pts = s.cell.shapes[0].points                         # an edit made in place
+    s.cell.shapes[0].points = [(x, y + 1) for x, y in pts]
+    assert s.net_tracer(layers=[3]) is not t3
+
+
+def test_net_tracer_sees_a_change_inside_a_placed_cell():
+    s = Session.new("T")
+    s.new_cell("PART")
+    s.rect(3, 0, 0, 1000, 1000)
+    s.new_cell("TOP")
+    s.sref("PART", (0, 0), label="U1")
+    t1 = s.net_tracer(layers=[3])
+    s.library.get_cell("PART").shapes[0].points = [(0, 0), (2000, 0), (2000, 1000), (0, 1000)]
+    t2 = s.net_tracer(layers=[3])
+    assert t2 is not t1
+    assert t2.node_at(1500, 500) is not None and t1.node_at(1500, 500) is None
+
+
+def test_transform_geom_vectorised_is_bit_identical():
+    from shapely.geometry import LineString, Polygon as SP
+    from hlayout.core.hierarchy import chain_transform, sref_transform
+    from hlayout.core.maskops import _shapely_transform, _transform_geom
+
+    class Ref:
+        def __init__(self, rot, mag, origin, xr):
+            self.rotation, self.magnification, self.origin, self.x_reflection = rot, mag, origin, xr
+    geoms = [LineString([(i * 37.3, (i % 7) * 11.1) for i in range(40)]).buffer(150),
+             SP([(0, 0), (1234.5, 0), (1234.5, 77.25), (0, 77.25)])]
+    for rot in (0, 90, 180, 270, 33.3):
+        for xr in (False, True):
+            f = chain_transform(sref_transform(Ref(270, 1.0, (-500, 321), False)),
+                                Ref(rot, 1.5, (12345.5, 678.25), xr))
+            for g in geoms:
+                ref = _shapely_transform(lambda x, y, z=None: f((x, y)), g)
+                assert _transform_geom(g, f).wkb == ref.wkb
+
+    def scalar_only(pt):                                  # can't take arrays: falls back
+        x, y = pt
+        return (float(x) + 1.0, float(y) - 2.0)
+    g = geoms[1]
+    assert _transform_geom(g, scalar_only).wkb == \
+        _shapely_transform(lambda x, y, z=None: scalar_only((x, y)), g).wkb

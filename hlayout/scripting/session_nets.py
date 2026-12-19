@@ -77,11 +77,31 @@ class NetsMixin:
         if diel in layers:
             diel = -1
         cell = self.library.get_cell(name)
+        # One tracer per design state: the shorts check, the SLI and the
+        # tools that follow an edit all ask for the same one. It is keyed
+        # on the full content of the cell and everything under it plus the
+        # technology (core.fingerprint), so any change builds a new one;
+        # the tracer keeps no reference to the design, only what it worked out.
+        from ..core.fingerprint import design_fingerprint
+        key = (name, tuple(layers), diel, self.DIELECTRIC_FILL_DATATYPE,
+               design_fingerprint(self.library, name))
+        cache = self.__dict__.setdefault("_tracer_cache", {})
+        tr = cache.get(key)
+        if tr is not None:
+            cache[key] = cache.pop(key)          # most recently used last
+            return tr
         pins, links = self._bond_pins(cell, links=True)
-        return NetTracer(self.library, cell, layers,
-                         dielectric_layer=diel if diel >= 0 else None,
-                         fill_datatype=self.DIELECTRIC_FILL_DATATYPE,
-                         extra_pins=pins, extra_links=links)
+        tr = NetTracer(self.library, cell, layers,
+                       dielectric_layer=diel if diel >= 0 else None,
+                       fill_datatype=self.DIELECTRIC_FILL_DATATYPE,
+                       extra_pins=pins, extra_links=links)
+        cache[key] = tr
+        while len(cache) > self.TRACER_CACHE_SIZE:
+            cache.pop(next(iter(cache)))
+        return tr
+
+    #: net tracers kept (by design state) -- see net_tracer()
+    TRACER_CACHE_SIZE = 4
 
     def _wire_layers(self) -> list:
         """The layers wire bonds are drawn on: the Wire Bonds tab's (chip
