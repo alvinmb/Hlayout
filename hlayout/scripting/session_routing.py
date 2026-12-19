@@ -1144,11 +1144,18 @@ class RoutingMixin:
                      orthogonal: Optional[bool] = None, ripup_passes: Optional[int] = None,
                      exclude_nets=None, shorten: Optional[bool] = None,
                      dejog: Optional[bool] = None,
-                     via_optimize: Optional[bool] = None, engine: Optional[str] = None) -> dict:
+                     via_optimize: Optional[bool] = None, engine: Optional[str] = None,
+                     crossings: Optional[str] = None,
+                     jumper_max: Optional[float] = None,
+                     time_budget: Optional[float] = None, net_order=None,
+                     jumper_chain: Optional[int] = None) -> dict:
         """Route the cell with the chip-and-wire hybrid router (router/,
         HybridRouterCli): ``layers`` 1 = one conductor, wire-bond jumpers
         the only crossings (``max_jumpers`` 0 = no limit, ``jumper_cost`` in
         mm of track); 2 = both conductors with dielectric crossovers.
+        ``crossings="jumpers"`` (one conductor): wire-bond jumpers only --
+        no printed 2nd-conductor crossovers or dielectric strips (routed
+        by the Shape engine, which lays the jumpers).
         ``orthogonal`` 90-degree tracks only and ``exclude_nets`` default to
         the Autoroute rules (snap_90, exclude_nets); ``ripup_passes``
         rip-up-and-reroute passes; ``shorten`` / ``dejog`` (default: the
@@ -1173,7 +1180,10 @@ class RoutingMixin:
                                         on_line=on_line, cancel=cancel, out_dir=out_dir,
                                         orthogonal=orthogonal, ripup_passes=ripup_passes,
                                         exclude_nets=exclude_nets, shorten=shorten, dejog=dejog,
-                                        via_optimize=via_optimize, engine=engine)
+                                        via_optimize=via_optimize, engine=engine,
+                                        crossings=crossings, jumper_max=jumper_max,
+                                        time_budget=time_budget, net_order=net_order,
+                                        jumper_chain=jumper_chain)
 
     autoroute = hybrid_route
 

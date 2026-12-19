@@ -367,6 +367,12 @@ Attached libraries:
                                        2nd conductor over them (LIST: only count them).
                                        Also Tools > Remove Leftovers and
                                        Session.remove_leftovers()
+    ROUTEAUDIT [<n>] [maxbond=<um>]    the routing audit (faults DRC can't see): a bond
+                                       over a part (body, terminations or another die),
+                                       a die bond over copper, a die bond longer than
+                                       maxbond (2000), a track that ends on nothing.
+                                       <n> zooms to finding n. Also
+                                       Session.audit_routing()
     SHORTS [NEXT|PREV|<n>|LIST]        copper joining two or more named nets (a short
                                        circuit spacing DRC can't see) and where they meet.
                                        No argument: list them and go to the first spot
@@ -408,6 +414,13 @@ Attached libraries:
                                        dejog the Autoroute clean-ups (default: its rules).
                                        engine= as Autoroute's Engine (default: its
                                        setting; auto picks for the board).
+                                       One conductor: crossings=jumpers (Auto's
+                                       default) every crossing a wire-bond jumper,
+                                       no dielectric; crossings=printed allows
+                                       printed crossovers. chain= jumpers one
+                                       connection may chain (3), jumpmax= longest
+                                       jumper (um, <= the bond rules' max), order=
+                                       nets routed first, time= rip-up time (s).
                                        One undo step for the route.
                                        Also Tools > Hybrid Route... and
                                        Session.hybrid_route()
@@ -3326,6 +3339,37 @@ class CommandInterpreter:
         text = f"spot {i + 1} of {len(pts)} -- {point_text(p)}"
         return text if sub else listing + "\n" + text + "  (SHORTS NEXT for the next)"
 
+    def _cmd_routeaudit(self, args):
+        """ROUTEAUDIT [<n>] [maxbond=<um>] -- the routing audit: bonds over
+        parts, die bonds over copper, long die bonds, dead-end tracks; with
+        <n> and a canvas, zoom to finding n."""
+        usage = "usage: ROUTEAUDIT [<n>] [maxbond=<um>]"
+        kw, pick = {}, None
+        for a in args:
+            k, eq, v = a.partition("=")
+            try:
+                if eq and k.lower() == "maxbond":
+                    kw["max_die_bond"] = float(v)
+                elif not eq and a.isdigit():
+                    pick = int(a)
+                else:
+                    raise CommandError(usage)
+            except ValueError:
+                raise CommandError(usage)
+        found = self.session.audit_routing(**kw)
+        if not found:
+            return "routing audit: nothing found"
+        lines = [f"{i + 1}. {f['kind']}: {f['message']} at "
+                 f"{f['at'][0] / 1000:.3f},{f['at'][1] / 1000:.3f} mm" for i, f in enumerate(found)]
+        if pick is not None and self.view is not None:
+            if not 1 <= pick <= len(found):
+                raise CommandError(f"finding {pick}: there are {len(found)} (1..{len(found)})")
+            x0, y0, x1, y1 = found[pick - 1]["box"]
+            pad = max(500.0, 0.25 * max(x1 - x0, y1 - y0))
+            self.view.zoom_to_window(x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+            return lines[pick - 1]
+        return f"routing audit: {len(found)} finding(s)\n" + "\n".join(lines)
+
     def _cmd_ripup(self, args):
         """RIPUP <x1,y1> <x2,y2> [route=0|1] [tol=<dbu>] -- rip up the track
         between two points of one net, then (route=1, the default, with a
@@ -3527,7 +3571,9 @@ class CommandInterpreter:
         usage = ("usage: HYBRID IMPORT <file.routed.json> [cell=<name>] [fill=0|1] | "
                  "HYBRID BONDS [<file.csv>] | HYBRID ROUTE [layers=1|2] [jumpers=<max>] "
                  "[cost=<mm>] [grid=<um>] [keep=1] [ortho=0|1] [passes=<n>] [shorten=0|1] "
-                 "[dejog=0|1] [engine=auto|pathfinder|freerouting|shape|java]")
+                 "[dejog=0|1] [engine=auto|pathfinder|freerouting|shape|java] "
+                 "[crossings=jumpers|printed] [chain=<n>] [jumpmax=<um>] [order=<net,net,...>] "
+                 "[time=<s>]")
         if not args:
             raise CommandError(usage)
         sub = args[0].upper()
@@ -3556,6 +3602,16 @@ class CommandInterpreter:
                     elif k == "engine" and v.lower() in ("auto", "pathfinder", "freerouting",
                                                          "shape", "java"):
                         kw["engine"] = v.lower()
+                    elif k == "crossings" and v.lower() in ("jumpers", "printed"):
+                        kw["crossings"] = v.lower()
+                    elif k == "chain":
+                        kw["jumper_chain"] = int(v)
+                    elif k == "jumpmax":
+                        kw["jumper_max"] = float(v)
+                    elif k == "order":
+                        kw["net_order"] = [n for n in v.split(",") if n]
+                    elif k == "time":
+                        kw["time_budget"] = float(v)
                     else:
                         raise CommandError(usage)
                 except ValueError:

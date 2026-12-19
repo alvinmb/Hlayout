@@ -1490,11 +1490,29 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
                  ripup_passes: Optional[int] = None, exclude_nets=None,
                  shorten: Optional[bool] = None, dejog: Optional[bool] = None,
                  via_optimize: Optional[bool] = None, engine: Optional[str] = None,
-                 nudge_passes: Optional[int] = None, nudge_max: Optional[float] = None) -> dict:
+                 nudge_passes: Optional[int] = None, nudge_max: Optional[float] = None,
+                 crossings: Optional[str] = None,
+                 jumper_max: Optional[float] = None,
+                 time_budget: Optional[float] = None, net_order=None,
+                 jumper_chain: Optional[int] = None) -> dict:
     """Export, route and apply in one go (the apply is one undo step), then
     the clean-ups (crossover optimisation, shorten tracks, remove jogs).
     Anything left None comes from the design: the Autoroute rules
-    (layer_mode, keep_existing, ...) and the saved autorouter settings."""
+    (layer_mode, keep_existing, ...) and the saved autorouter settings.
+
+    ``crossings`` (one conductor): "jumpers" -- a true one-conductor process,
+    every crossing a wire-bond jumper, no printed 2nd-conductor crossover or
+    dielectric strip (the Shape engine, which lays jumpers; PathFinder can
+    only cross with printed bridges); "printed" -- local printed crossovers
+    allowed; None (default) -- "jumpers" when the engine is Auto, else
+    "printed".
+    ``jumper_max`` (um): longest wire-bond jumper, in place of the default
+    (the bond rules' max length, capped at 3 mm); never past the bond rules'
+    max length. ``time_budget`` (s): the Shape engine's rip-up time
+    (default 180 s). ``net_order``: nets the Shape engine routes first, in
+    this order (the rest after them, easiest first). ``jumper_chain``: how
+    many wire-bond jumpers one connection may chain (default 3 with
+    crossings="jumpers", else 1)."""
     H = load_settings(session.library)
     R = session.freerouting_rules()
     layers = layers_for(session, R) if layers is None else int(layers)
@@ -1506,11 +1524,28 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
     if remove_existing is None:
         remove_existing = not bool(R.get("keep_existing", True))
     engine = (H.get("engine") or "pathfinder") if engine is None else str(engine).lower()
+    if crossings is None:
+        crossings = H.get("crossings") or ("jumpers" if engine == "auto" else "printed")
+    crossings = str(crossings).lower()
+    jumpers_only = int(layers) < 2 and crossings.startswith("jump")
+    if jumpers_only and engine in ("auto", "pathfinder"):
+        engine = "shape"
+        if on_line:
+            on_line("one conductor, wire-bond jumpers only: Shape engine (lays the jumpers)")
     design, mapping = export_design(session, cell_name, layers=layers, max_jumpers=max_jumpers,
                                     jumper_cost=jumper_cost, crossover_cost=crossover_cost,
                                     grid=grid, orthogonal=orthogonal, ripup_passes=ripup_passes,
                                     exclude_nets=exclude_nets,
                                     keep_existing=not remove_existing)
+    if jumper_max:
+        jr = design["rules"]["jumper"]
+        jr["maxLengthUm"] = int(min(float(jumper_max), design["rules"]["bondWire"]["maxLengthUm"]))
+    chain = jumper_chain if jumper_chain is not None else (3 if jumpers_only else 1)
+    design["routing"]["jumperChain"] = max(1, int(chain))
+    if jumpers_only:
+        # no printed crossovers: no local dielectric, no 2nd-conductor bridges
+        mapping["local_diel"] = -1
+        mapping["local_keepouts"] = None
     if engine == "auto":
         engine, why = choose_engine(session, design, mapping, layers)
         if on_line:
@@ -1539,10 +1574,13 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
         if on_line:
             on_line("shape router: gridless planar + local-dielectric crossovers")
         routed = _shape.route(design, max_jumpers=max_jumpers,
+                              allow_crossovers=not jumpers_only,
                               local_dielectric=mapping.get("local_diel", -1) >= 0,
                               cond2_keepouts=mapping.get("local_keepouts"),
                               on_line=on_line, cancel=cancel,
-                              passes=1 + max(0, int(ripup_passes)))
+                              passes=1 + max(0, int(ripup_passes)),
+                              time_budget=180.0 if time_budget is None else float(time_budget),
+                              order=list(net_order) if net_order else None)
         code, tail, paths = 0, [], {}
     else:
         code, routed, tail, paths = run_router(design, out_dir=out_dir, timeout=timeout,
@@ -1647,7 +1685,7 @@ def choose_engine(session, design, mapping, layers: int) -> tuple:
     from ..io import app_settings
     from ..io.specctra import find_freerouting
     if int(layers) < 2:
-        return "pathfinder", "one conductor: wire-bond jumpers are the crossings"
+        return "shape", "one conductor: wire-bond jumpers are the crossings"
     fr = find_freerouting(app_settings.get_setting(app_settings.FREEROUTING_PATH_KEY))
     n2 = sum(1 for p in design.get("substratePads") or []
              if p.get("layer") == "COND2" and not str(p.get("net") or "").startswith("~"))

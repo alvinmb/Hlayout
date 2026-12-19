@@ -20,6 +20,18 @@ from ..io.techfile import (
 
 
 class NetsMixin:
+    def audit_routing(self, cell_name: Optional[str] = None, max_die_bond: float = 2000.0,
+                      part_margin: float = 0.0) -> list:
+        """The routing audit -- chip-and-wire faults the width / space /
+        bond-length DRC rules don't see: BOND OVER PART (a die bond or
+        jumper over a part's body or terminations, or another die), DIE
+        BOND OVER COPPER, LONG DIE BOND (over ``max_die_bond`` um) and
+        DEAD END (a track end on nothing). Returns [{"kind", "message",
+        "at", "box"}] (scripting.route_audit)."""
+        from .route_audit import audit
+        return audit(self, cell_name=cell_name, max_die_bond=max_die_bond,
+                     part_margin=part_margin)
+
     def find_shorts(self, cell_name: Optional[str] = None) -> list:
         """Short circuits: copper that joins pads of two or more design
         nets (net names, see import_net_names()). Spacing DRC can't see

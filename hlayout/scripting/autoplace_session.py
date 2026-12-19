@@ -396,7 +396,7 @@ def _net_class(net, settings):
             return "power"
         return c
     types = {n.pintype for n in net.nodes}
-    nm = net.name.upper()
+    nm = net.name.lstrip("/").upper()
     if nm in ("GND", "AGND", "DGND", "VSS", "0V") or nm.endswith("GND"):
         return "ground"
     if types & {"power_in", "power_out"} or nm.startswith(("VCC", "VDD", "VEE", "+", "V+", "V-")):
@@ -635,11 +635,14 @@ def build_job(session, netlist, cell_name=None, overrides=None, settings=None, o
                 info["missing_pins"].append(f"{n.ref}.{n.pin}")
                 continue
             mem.append((i, n.pin))
-        anc = anchors.get(net.name, [])
+        # a KiCad local net is "/NAME"; Read Netlist stores it (and the I/O
+        # pads' IO.<pin> names) as "NAME"
+        anc = anchors.get(net.name.lstrip("/"), [])
         if len(mem) + len(anc) < 2 or not mem:
             continue
-        if net.name in S["weights"]:
-            w = float(S["weights"][net.name])
+        wkey = net.name if net.name in S["weights"] else net.name.lstrip("/")
+        if wkey in S["weights"]:
+            w = float(S["weights"][wkey])
         else:
             w = float(S["class_weights"].get(cls, 1.0))
             if len(mem) + len(anc) == 2:
@@ -902,7 +905,11 @@ def apply(session, placer, info):
         except LayoutError as e:
             info["fitted"] = {"fingers": 0, "error": str(e)}
     refs = {p.ref for p in placer.parts}
-    pads = {k: v for k, v in info["netlist"].pad_nets().items() if k.split(".")[0] in refs}
+    # net names as Read Netlist stores them: a KiCad local net's leading "/"
+    # dropped, so the parts' pads and the I/O pads (IO.<pin> = header net)
+    # name the same net the same way
+    pads = {k: v.lstrip("/") for k, v in info["netlist"].pad_nets().items()
+            if k.split(".")[0] in refs}
     # the netlist is the truth for the parts it places: their old pad names
     # go (a netlist numbered another way -- LCC terminals vs die pads --
     # would otherwise leave stale names on pads that now mean something

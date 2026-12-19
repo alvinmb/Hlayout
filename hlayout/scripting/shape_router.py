@@ -285,6 +285,18 @@ def _comp_body_rect(comp) -> Rect:
     return (cx - bl / 2, cy - bw / 2, cx + bl / 2, cy + bw / 2)
 
 
+def _comp_keepoff_rect(comp) -> Rect:
+    """The whole part a wire bond may not fly over: its body and both
+    terminations (a jumper across a resistor's or capacitor's termination
+    passes a few tens of um over the part's own copper)."""
+    rs = [_comp_body_rect(comp)]
+    for key in ("pinA", "pinB"):
+        if comp.get(key):
+            rs.append(_comp_pin_rect(comp, comp[key]))
+    return (min(r[0] for r in rs), min(r[1] for r in rs),
+            max(r[2] for r in rs), max(r[3] for r in rs))
+
+
 def _die_rect(die) -> Rect:
     ox, oy = _pt(die["origin"])
     return (ox, oy, ox + float(die["widthUm"]), oy + float(die["heightUm"]))
@@ -329,7 +341,7 @@ class ShapeProblem:
         self.space.index_terms()
         self.parts = [_die_rect(x) for x in (design.get("dies") or [])]
         for c in design.get("components") or []:
-            self.parts.append(_comp_body_rect(c))
+            self.parts.append(_comp_keepoff_rect(c))
         jr = (design.get("rules") or {}).get("jumper") or {}
         self.jmin = float(jr.get("minLengthUm", 500))
         self.jmax = float(jr.get("maxLengthUm", 3000))
@@ -337,6 +349,9 @@ class ShapeProblem:
         self.land = float(pr.get("jumperLandUm", max(200.0, self.min_line)))
         self.jumpers_allowed = bool(rt.get("jumpersAllowed", True))
         self.max_jumpers = int(rt.get("maxJumpers", 0))
+        # wire-bond jumpers one connection may chain (track, jumper, track,
+        # jumper, ...): 1 = a single hop
+        self.jchain = max(1, int(rt.get("jumperChain", 1)))
         # printed-resistor regions a crossover's local dielectric must avoid
         self.resistors = [_comp_body_rect(c) for c in (design.get("components") or [])
                           if str(c.get("kind", "")).upper() == "PRINTED_RESISTOR"]
@@ -1260,16 +1275,59 @@ def _try_jumper_pair(P, layer, net, margin, starts, grp, blockers, a0, b0):
     return landA, landB, pathA, pathB, (ax, ay), (bx, by)
 
 
-def _try_jumper(P, layer, net, margin, starts, grp, blockers):
+def _try_jumper(P, layer, net, margin, starts, grp, blockers, collect=None):
     """A one-wall hop on the straight line between the nearest tree/target
-    terminals; failing that, the landing search (_jumper_search)."""
+    terminals; failing that, the landing search (_jumper_search).
+    ``collect``: see _jumper_search."""
     pairs = sorted(((math.hypot(s[0] - t.centre[0], s[1] - t.centre[1]), s, t.centre)
                     for s in starts for t in grp), key=lambda z: z[0])
     for _d, a0, b0 in pairs[:4]:
         r = _try_jumper_pair(P, layer, net, margin, starts, grp, blockers, a0, b0)
         if r is not None and _bond_ok(P, r[4], r[5]):
             return r
-    return _jumper_search(P, layer, net, margin, starts, grp, blockers)
+    return _jumper_search(P, layer, net, margin, starts, grp, blockers, collect=collect)
+
+
+def _try_jumper_chain(P, layer, net, margin, starts, grp, blockers, depth=None):
+    """A connection that one jumper can't make: up to ``depth`` (P.jchain)
+    jumpers in a row -- tree, track, jumper, track, jumper, ..., target.
+    A first hop whose far land is reached but from which the target isn't is
+    kept as a stepping stone, and the rest is routed from that land. The hops'
+    bonds may not cross one another. Returns a list of jumper payloads (as
+    _try_jumper's), or None."""
+    depth = P.jchain if depth is None else depth
+    partial = [] if depth > 1 else None
+    r = _try_jumper(P, layer, net, margin, starts, grp, blockers, collect=partial)
+    if r is not None:
+        return [r]
+    if not partial:
+        return None
+    targets = [t.centre for t in grp]
+
+    def rest_of(b):
+        return min(math.hypot(b[0] - t[0], b[1] - t[1]) for t in targets)
+    here = min(rest_of(s_) for s_ in starts)
+    gap = max(P.min_space, 50.0)
+    seen = set()
+    # stepping stones that get closer to the target, nearest first
+    for a, b, landA, landB, pathA in sorted(partial, key=lambda z: rest_of(z[1])):
+        if len(seen) >= 4:
+            break
+        kb = (round(b[0] / 200.0), round(b[1] / 200.0))
+        if kb in seen or rest_of(b) >= here - P.jmin / 2.0:
+            continue
+        seen.add(kb)
+        if _DEADLINE is not None and _time_mod.time() > _DEADLINE:
+            break
+        rest = _try_jumper_chain(P, layer, net, margin, [b], grp, blockers, depth - 1)
+        if rest is None:
+            continue
+        if any(_seg_seg_dist(a[0], a[1], b[0], b[1], h[4][0], h[4][1], h[5][0], h[5][1]) < gap
+               for h in rest):
+            continue
+        pathA = P.space.tighten(pathA, net, margin, blockers)
+        return [(landA, landB, pathA, [], a, b)] + rest
+    return None
 
 
 def _bond_segments(P):
@@ -1315,13 +1373,17 @@ def _bond_ok(P, a, b) -> bool:
     return True
 
 
-def _jumper_search(P, layer, net, margin, starts, grp, blockers, tries: int = 24):
+def _jumper_search(P, layer, net, margin, starts, grp, blockers, tries: int = 24,
+                   collect=None):
     """Landing search (spec 6.6): hop any foreign-copper wall in scope, not just
     the one on the straight line. At stations along each foreign rect, walk out
     across its short side to the first clear land on each side (so a bus of
     parallel tracks is hopped in one bond), stretch to the minimum length,
     keep the legal bonds, rank them by tree->land + land->target distance and
-    verify the best few with the planner. Returns the jumper payload or None."""
+    verify the best few with the planner. Returns the jumper payload or None.
+    ``collect`` (a list): each legal bond whose near land the tree reaches but
+    whose far land can't reach the target is appended as (a, b, landA,
+    landB, pathA) -- the stepping stones for a jumper chain."""
     own = net or ""
     landclr = P.land / 2.0 + P.min_space
     step = max(P.land, 250.0)
@@ -1397,6 +1459,8 @@ def _jumper_search(P, layer, net, margin, starts, grp, blockers, tries: int = 24
         pathB = _plan(P.space, layer, net, margin, [b], targets, [t.rect for t in grp], blockers)
         if pathB is None:
             failB.add(kb)
+            if collect is not None:
+                collect.append((a, b, landA, landB, pathA))
             continue
         pathA = P.space.tighten(pathA, net, margin, blockers)
         pathB = P.space.tighten(pathB, net, margin, blockers)
@@ -1788,7 +1852,8 @@ def _route_core(design: dict, order=None, on_net=None, scope_pad: float = 6000.0
             if made is None and jumpers_on and st["jb"] > 0:
                 for gi, grp in enumerate(groups):
                     blk = _scope(P.space, layer, start_rects, [t.rect for t in grp], scope_pad + margin)
-                    j = _try_jumper(P, layer, net, margin, starts, grp, blk)
+                    j = _try_jumper_chain(P, layer, net, margin, starts, grp, blk,
+                                          depth=max(1, min(P.jchain, st["jb"])))
                     if j is not None:
                         made = ("jumper", gi, grp, j)
                         break
@@ -1809,19 +1874,20 @@ def _route_core(design: dict, order=None, on_net=None, scope_pad: float = 6000.0
                         kind, "printed crossover"))
             if kind == "planar":
                 emit_trace(rec, net, payload)
-            elif kind == "jumper":
-                landA, landB, pathA, pathB, a, b = payload
-                st["n"] += 1
-                la, lb = "JL_%s_%d" % (net, st["n"]), "JL2_%s_%d" % (net, st["n"])
-                add_land(rec, net, landA, "JUMPER_LAND", la)
-                add_land(rec, net, landB, "JUMPER_LAND", lb)
-                emit_trace(rec, net, pathA + [a])
-                emit_trace(rec, net, [b] + pathB)
-                rec["wires"].append({"id": "JW_%s_%d" % (net, st["n"]), "net": net,
-                                     "from": {"kind": "SUBSTRATE_PAD", "pad": la},
-                                     "to": {"kind": "SUBSTRATE_PAD", "pad": lb}})
-                rec["jumpers"] += 1
-                st["jb"] -= 1
+            elif kind == "jumper":                 # one jumper, or a chain of them
+                for landA, landB, pathA, pathB, a, b in payload:
+                    st["n"] += 1
+                    la, lb = "JL_%s_%d" % (net, st["n"]), "JL2_%s_%d" % (net, st["n"])
+                    add_land(rec, net, landA, "JUMPER_LAND", la)
+                    add_land(rec, net, landB, "JUMPER_LAND", lb)
+                    emit_trace(rec, net, pathA + [a])
+                    if pathB:
+                        emit_trace(rec, net, [b] + pathB)
+                    rec["wires"].append({"id": "JW_%s_%d" % (net, st["n"]), "net": net,
+                                         "from": {"kind": "SUBSTRATE_PAD", "pad": la},
+                                         "to": {"kind": "SUBSTRATE_PAD", "pad": lb}})
+                    rec["jumpers"] += 1
+                    st["jb"] -= 1
             elif kind == "xover":  # full second-conductor track with COND1 stubs
                 emit_trace(rec, net, payload["stubA"])
                 emit_trace(rec, net, payload["stubB"])
@@ -2013,7 +2079,7 @@ def route(design: dict, on_net=None, scope_pad: float = 6000.0, on_line=None, ca
           max_jumpers: Optional[int] = None, allow_crossovers: bool = True,
           max_crossovers: Optional[int] = None, passes: Optional[int] = None,
           local_dielectric: bool = True, cond2_keepouts=None,
-          time_budget: Optional[float] = 180.0) -> dict:
+          time_budget: Optional[float] = 180.0, order=None) -> dict:
     """Route ``design`` with the gridless shape router: one pass over the nets,
     then ``passes`` - 1 rounds of rip-up and reroute (each connection left open
     rips up the nets in its way, routes first, and the change is kept only if
@@ -2034,7 +2100,7 @@ def route(design: dict, on_net=None, scope_pad: float = 6000.0, on_line=None, ca
     t0 = _time.time()
     _PEN = None
     try:
-        res = _route_core(copy.deepcopy(design), on_net=on_net, scope_pad=scope_pad,
+        res = _route_core(copy.deepcopy(design), order=order, on_net=on_net, scope_pad=scope_pad,
                           max_jumpers=max_jumpers, allow_crossovers=allow_crossovers,
                           max_crossovers=max_crossovers, local_dielectric=local_dielectric,
                           on_line=on_line, cancel=cancel, ripup_rounds=rounds,
