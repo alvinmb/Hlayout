@@ -561,26 +561,45 @@ class HybridMixin:
         _flatten(self.library, cell, set(), pad_layers, blay, flat)
         pads = flat.pads
         geoms = [p[0] for p in pads]
+        areas = [g.area for g in geoms]
+        # a spatial index: only shapes whose boxes overlap are compared (was
+        # every pad against every pad, and every bond end against every pad)
+        from shapely.strtree import STRtree
+        tree = STRtree(geoms) if geoms else None
+
+        def near(g):
+            return sorted(int(k) for k in tree.query(g)) if tree is not None else []
         # a pad-layer shape enclosing smaller ones is a die outline, not a pad
-        outline = [any(j != i and geoms[j].area < g.area and g.contains(geoms[j].centroid)
-                       for j in range(len(geoms))) for i, g in enumerate(geoms)]
+        # (a centroid inside g lies in g's box, so the index finds every j)
+        cents = [g.centroid for g in geoms]
+        outline = [any(j != i and areas[j] < areas[i] and g.contains(cents[j]) for j in near(g))
+                   for i, g in enumerate(geoms)]
 
         def pad_at(land):
-            hit = [i for i, g in enumerate(geoms) if not outline[i] and g.intersects(land)]
+            hit = [i for i in near(land) if not outline[i] and geoms[i].intersects(land)]
             if not hit:
                 return None
-            i = min(hit, key=lambda k: geoms[k].area)
+            i = min(hit, key=lambda k: areas[k])
             names = [f"{p.ref_des}.{p.pin}" for p in pads[i][2] if p.ref_des and p.pin]
             return names[0] if names else ""
 
         out = []
+        # landings by grid square of side tol: a point within tol (each way)
+        # of a landing is in that landing's square or one next to it
+        grid = {}
+        step = max(float(tol), 1e-9)
 
         def add(xy, pad):
-            for L in out:
+            gx, gy = int(xy[0] // step), int(xy[1] // step)
+            cand = [k for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                    for k in grid.get((gx + dx, gy + dy), ())]
+            for k in sorted(cand):                        # the first one made, as before
+                L = out[k]
                 if abs(L[0] - xy[0]) <= tol and abs(L[1] - xy[1]) <= tol:
                     if pad and pad not in L[2]:
                         L[2].append(pad)
                     return
+            grid.setdefault((gx, gy), []).append(len(out))
             out.append([xy[0], xy[1], [pad] if pad else []])
 
         for (ga, xa), (gb, xb) in flat.bonds:

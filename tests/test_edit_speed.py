@@ -56,3 +56,58 @@ def test_deferred_notify_fires_after_an_error():
     except ValueError:
         pass
     assert calls == [1]
+
+
+def _bond_landings_bruteforce(s, cell_name, tol=50.0):
+    """The all-pairs bond_landings before the spatial index (reference)."""
+    from hlayout.core.netlist import _Flat, _flatten
+    from hlayout.io.techfile import load_bond_rules
+    br = load_bond_rules(s.library)
+    blay = int(br["layer"])
+    pad_layers = {int(l) for l in (br.get("die_pad_layers") or []) if int(l) >= 0}
+    flat = _Flat()
+    _flatten(s.library, s.library.get_cell(cell_name), set(), pad_layers, blay, flat)
+    pads = flat.pads
+    geoms = [p[0] for p in pads]
+    outline = [any(j != i and geoms[j].area < g.area and g.contains(geoms[j].centroid)
+                   for j in range(len(geoms))) for i, g in enumerate(geoms)]
+
+    def pad_at(land):
+        hit = [i for i, g in enumerate(geoms) if not outline[i] and g.intersects(land)]
+        if not hit:
+            return None
+        i = min(hit, key=lambda k: geoms[k].area)
+        names = [f"{p.ref_des}.{p.pin}" for p in pads[i][2] if p.ref_des and p.pin]
+        return names[0] if names else ""
+    out = []
+
+    def add(xy, pad):
+        for L in out:
+            if abs(L[0] - xy[0]) <= tol and abs(L[1] - xy[1]) <= tol:
+                if pad and pad not in L[2]:
+                    L[2].append(pad)
+                return
+        out.append([xy[0], xy[1], [pad] if pad else []])
+    for (ga, xa), (gb, xb) in flat.bonds:
+        pa, pb = pad_at(ga), pad_at(gb)
+        if pa is not None and pb is None:
+            add(xb, pa)
+        elif pb is not None and pa is None:
+            add(xa, pb)
+        elif pa is None and pb is None:
+            add(xa, "")
+            add(xb, "")
+    return out
+
+
+def test_bond_landings_matches_bruteforce():
+    import os
+    import pytest
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "LAYOUT_EXAMPLES", "example_op_amp_C&W", "op_amp_C&W.gds")
+    if not os.path.exists(path):
+        pytest.skip("example design not present")
+    s = Session.open_design(path)
+    top = s.library.top_cell_name
+    for tol in (50.0, 400.0):
+        assert s.bond_landings(cell_name=top, tol=tol) == _bond_landings_bruteforce(s, top, tol)
