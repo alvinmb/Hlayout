@@ -1013,8 +1013,19 @@ class CommandInterpreter:
                 # Fall through to the Python console for anything else,
                 # so raw script lines work directly in the command bar too.
                 return self.console.run(line)
-            result = handler(args)
-            self.on_change()
+            # one refresh per command: the session's change callbacks (the
+            # GUI's refresh_all) are held while the handler runs -- however
+            # many edits it makes -- and fire once at the end; a command that
+            # changed nothing in the session (ZOOM, GRID...) still refreshes
+            notify = getattr(self.session, "deferred_notify", None)
+            if notify is None:
+                result = handler(args)
+                self.on_change()
+            else:
+                with notify() as d:
+                    result = handler(args)
+                if not d.fired:
+                    self.on_change()
             return result or "ok"
         except CommandError as e:
             return f"error: {e}"

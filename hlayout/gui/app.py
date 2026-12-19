@@ -1146,7 +1146,7 @@ class App(
         result = self.interp.run(line)
         self.status.set(result if result else "ok")
         self.cmd_var.set("")
-        self._refresh_cell_list()
+        # (the cell list was refreshed by the command's refresh_all)
 
     def _on_command_up(self, event):
         self.cmd_var.set(self.interp.prev_history(self.cmd_var.get()))

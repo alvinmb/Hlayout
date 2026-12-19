@@ -485,8 +485,46 @@ class Session(
         self._on_change.append(callback)
 
     def _notify(self) -> None:
+        if self._notify_depth:
+            # inside deferred_notify(): one refresh when the outermost exits
+            self._notify_pending = True
+            return
         for cb in self._on_change:
             cb()
+
+    #: deferred_notify() nesting depth, and whether a change came in meanwhile
+    _notify_depth = 0
+    _notify_pending = False
+
+    @contextmanager
+    def deferred_notify(self):
+        """Hold the change callbacks (the GUI's refresh: redraw, shorts and
+        bond checks, panels) while a block runs several edits, then fire
+        them ONCE at the end -- only if something changed. Nests; the
+        outermost block fires. Yields an object whose ``fired`` says, after
+        the block, whether the callbacks ran (so a caller that refreshes
+        anyway doesn't refresh twice)::
+
+            with session.deferred_notify() as d:
+                ...edits...
+            if not d.fired:
+                refresh()
+        """
+        class _State:
+            fired = False
+        st = _State()
+        outer = self._notify_depth == 0
+        if outer:
+            self._notify_pending = False
+        self._notify_depth += 1
+        try:
+            yield st
+        finally:
+            self._notify_depth -= 1
+            if outer and self._notify_pending:
+                self._notify_pending = False
+                st.fired = True
+                self._notify()
 
     # --- undo/redo --------------------------------------------------------
     # A whole-design snapshot stack: _checkpoint() is called once, right
