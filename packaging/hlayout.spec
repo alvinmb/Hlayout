@@ -44,6 +44,10 @@ datas = [
     # (app_help.show_command_reference); without it the frozen build
     # only ever showed the plain-text fallback.
     (str(ROOT / "docs" / "help.html"), "docs"),
+    # The source of the one module Numba compiles: Numba keeps the compiled
+    # code where planar_kernel tells it (HLayout's own user folder, so a
+    # portable copy leaves nothing on the PC) only if this file exists.
+    (str(ROOT / "hlayout" / "scripting" / "planar_kernel.py"), "hlayout/scripting"),
     # The GPL asks that everyone who receives the program also gets a
     # copy of the licence, so every installer carries LICENSE.
     (str(ROOT / "LICENSE"), "."),
@@ -65,10 +69,19 @@ hiddenimports = collect_submodules("hlayout", filter=lambda m: not m.startswith(
 # fail the build, not the user: these are imported only by name
 _by_name = ["hlayout.gui.autoroute_window", "hlayout.gui.autoplace_window",
             "hlayout.gui.header_pinout_window", "hlayout.gui.iopad_wizard",
-            "hlayout.gui.solidcraft_window"]
+            "hlayout.gui.solidcraft_window", "hlayout.gui.place_route_window"]
 _missing = [m for m in _by_name if m not in hiddenimports]
 if _missing:
     raise SystemExit(f"hlayout.spec: collect_submodules missed {_missing}")
+
+# numba is optional from source (planar_kernel falls back to SciPy), so a
+# build machine without it would quietly ship a router 10-20 times slower.
+# PyInstaller's own hooks collect numba and llvmlite once they are there.
+try:
+    import numba  # noqa: F401
+except ImportError:
+    raise SystemExit("hlayout.spec: numba is not installed -- "
+                     "pip install -r packaging/requirements.txt")
 
 # gdstk and shapely both ship compiled extensions / bundled shared libs
 # that PyInstaller's default import scan can miss -- pull in everything

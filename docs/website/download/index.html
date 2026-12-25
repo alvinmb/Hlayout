@@ -43,7 +43,7 @@
  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
  "isAccessibleForFree": true,
  "downloadUrl": "https://www.h-layout.co.uk/download/",
- "softwareVersion": "1.0.32",
+ "softwareVersion": "1.0.33",
  "datePublished": "2026-11-18",
  "publisher": {
   "@type": "Organization",
@@ -66,6 +66,8 @@
   "Chip-and-wire bare die placement and wire bonding",
   "KiCad netlist import and Auto Place",
   "Autorouting with Freerouting",
+  "Planar one-conductor router with wire-bond jumpers",
+  "Place and Route for one-conductor hybrids",
   "Thick-film resistor designer and laser trim simulator",
   "Design rule check and netlist extraction",
   "Thermal analysis",
@@ -326,6 +328,7 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
     <h1>Get HLayout</h1>
     <p class="lede">Pick your operating system. Each installer bundles Python and every library HLayout needs, so there is nothing else to install before you start drawing.</p>
     <span class="ver">Current release <b data-ver></b> <a href="https://github.com/alvinmb/Hlayout/releases" target="_blank" rel="noopener">All releases and notes</a></span>
+    <div class="new" data-new="1.0.33" hidden><b>New in 1.0.33</b><span>One-conductor hybrids: the new Planar router needs no dielectric and crosses nets with wire-bond jumpers alone, weighing each jumper against the way round. Autoroute picks it when you set one conductor. Tools → Place and Route moves the parts with the routing live, to cut jumpers and find a way for connections that had none.</span></div>
     <div class="new" data-new="0.9.1" hidden><b>New in 0.9.1</b><span>Auto Place now reports in full: every overlap with the move that clears it (one click to apply), and a Check Routability button that tells you in under a second which pads no track can reach and which parts wall them in, which crossings have no room for a crossover, and how much of the board's routing room the nets need. Bare dies are placed with room for their bond fingers, and printed resistors take only their real footprint.</span></div>
     <div class="new" data-new="0.9" hidden><b>New in 0.9</b><span>One autorouter for chip-and-wire hybrids (Tools → Autoroute…): a gridless shape router that routes on exact geometry, crosses on one conductor with a short printed crossover over a local dielectric strip kept clear of resistors, and falls back to a wire-bond jumper. Die-bond fan-out, an edge I/O pad wizard, header pinout and a Read Netlist flow round it out.</span></div>
     <div class="new" data-new="0.8" hidden><b>New in 0.8</b><span>Thick-film resistors beyond the rectangle: top-hat, top-hat with roof, U, U with roof, angle, double angle and three-sided angle, each sized by solving the ink as a resistive sheet and trimmed in its own simulator. Setup → Technology Properties → Resistor Shapes sets which shapes your process supports, and only those are offered.</span></div>

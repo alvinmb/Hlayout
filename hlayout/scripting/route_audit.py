@@ -8,9 +8,10 @@ rules don't see.
 * BOND OVER PART -- a wire bond (die bond or jumper) that flies over a part
   it doesn't belong to: a chip part's body or terminations, a printed
   resistor (ink and terminations) or another die.
-* DIE BOND OVER COPPER -- a die bond that crosses copper on the route
-  conductors other than its own finger: the wire sags onto it, and a die
-  bond is meant to go straight to a finger beside the die.
+* DIE BOND OVER COPPER -- only with ``bond_over_copper=True``: a die bond
+  that crosses copper on the route conductors other than its own finger.
+  Tracks may run under a die-to-conductor bond, so this is no fault; the
+  list is for a process that doesn't allow it.
 * LONG DIE BOND -- a die bond longer than ``max_die_bond`` (um, default
   2000): the finger has drifted away from the die.
 * DEAD END -- a track end that lands on nothing: no pad, land, finger or
@@ -40,8 +41,23 @@ def _box_of(pts):
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _cells_in(lib, sref):
+    """(cell, point transform to the top cell, depth) of a placed part's cell
+    and every cell nested in it: a die may sit inside a wrapper cell (a
+    2N2219 part holding a 2N3906 die), its bond pads one deeper again."""
+    todo = [(sref, lambda p: p, 0)]
+    while todo:
+        r, outer, depth = todo.pop()
+        cl = lib.cells.get(r.cell_name)
+        if cl is None or depth > 16:
+            continue
+        g = (lambda f, o: lambda p: o(f(p)))(sref_transform(r), outer)
+        yield cl, g, depth
+        todo += [(q, g, depth + 1) for q in cl.srefs]
+
+
 def audit(session, cell_name: Optional[str] = None, max_die_bond: float = 2000.0,
-          part_margin: float = 0.0) -> list:
+          part_margin: float = 0.0, bond_over_copper: bool = False) -> list:
     """See the module doc. ``part_margin`` (um) grows each part's outline."""
     from shapely.geometry import LineString, Point, Polygon, box
     from shapely.strtree import STRtree
@@ -86,24 +102,20 @@ def audit(session, cell_name: Optional[str] = None, max_die_bond: float = 2000.0
         cl = lib.cells.get(r.cell_name)
         if cl is None or not r.label:
             continue
-        f = sref_transform(r)
         pts = []
         is_die = False
-        for sh in cl.shapes:
-            if boundary is not None and sh.layer == boundary:
-                continue
-            wp = [f(p) for p in _pts(sh)]
-            if sh.layer in route_layers:
-                copper.append((Polygon(wp).buffer(0) if len(wp) >= 3 else Point(wp[0]), r.label))
-            pts += wp
-        for sr in cl.srefs:
-            sub = lib.cells.get(sr.cell_name)
-            if sub is not None and any(s.layer in die_layers for s in sub.shapes):
+        for sub, g, depth in _cells_in(lib, r):
+            for sh in sub.shapes:
+                if boundary is not None and sh.layer == boundary:
+                    continue
+                wp = [g(p) for p in _pts(sh)]
+                if sh.layer in route_layers:
+                    copper.append((Polygon(wp).buffer(0) if len(wp) >= 3 else Point(wp[0]), r.label))
+                pts += wp
+            # a die's bond pad: a cell of its own on the die-pad layer
+            if depth and not sub.srefs and any(sh.layer in die_layers for sh in sub.shapes):
                 is_die = True
-                die_pads.append((Point(f(sr.origin)), r.label))
-                g = sref_transform(sr)
-                for s in sub.shapes:
-                    pts += [f(g(p)) for p in _pts(s)]
+                die_pads.append((Point(g((0.0, 0.0))), r.label))
         if not pts:
             continue
         x0, y0, x1, y1 = _box_of(pts)
@@ -173,7 +185,7 @@ def audit(session, cell_name: Optional[str] = None, max_die_bond: float = 2000.0
                 add("LONG DIE BOND", f"{what} is {L / 1000:.2f} mm (over "
                     f"{max_die_bond / 1000:.2f} mm): its finger has drifted from the die", mid, bx)
             ends = set(touching(a)) | set(touching(b))
-            for i in ctree.query(seg):
+            for i in (ctree.query(seg) if bond_over_copper else ()):
                 if i in ends or copper[i][1] in own:
                     continue
                 if seg.intersects(cgeo[i]) and not cgeo[i].contains(Point(a)) \

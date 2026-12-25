@@ -23,7 +23,7 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $RepoRoot
 
 Write-Host "==> Installing/upgrading build dependencies" -ForegroundColor Cyan
-python -m pip install -r requirements.txt pyinstaller
+python -m pip install -r packaging\requirements.txt
 
 Write-Host "==> Removing old build/dist" -ForegroundColor Cyan
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue

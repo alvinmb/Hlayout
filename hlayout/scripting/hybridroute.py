@@ -1502,8 +1502,8 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
 
     ``crossings`` (one conductor): "jumpers" -- a true one-conductor process,
     every crossing a wire-bond jumper, no printed 2nd-conductor crossover or
-    dielectric strip (the Shape engine, which lays jumpers; PathFinder can
-    only cross with printed bridges); "printed" -- local printed crossovers
+    dielectric strip (the Planar engine, or Shape when ``net_order`` or
+    ``jumper_chain`` is given; PathFinder can only cross with printed bridges); "printed" -- local printed crossovers
     allowed; None (default) -- "jumpers" when the engine is Auto, else
     "printed".
     ``jumper_max`` (um): longest wire-bond jumper, in place of the default
@@ -1517,6 +1517,7 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
     R = session.freerouting_rules()
     layers = layers_for(session, R) if layers is None else int(layers)
     max_jumpers = H["max_jumpers"] if max_jumpers is None else max_jumpers
+    asked_cost = jumper_cost             # None: the planar router's own price
     jumper_cost = H["jumper_cost"] if jumper_cost is None else jumper_cost
     crossover_cost = H["crossover_cost"] if crossover_cost is None else crossover_cost
     grid = H["grid"] if grid is None else grid
@@ -1529,9 +1530,14 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
     crossings = str(crossings).lower()
     jumpers_only = int(layers) < 2 and crossings.startswith("jump")
     if jumpers_only and engine in ("auto", "pathfinder"):
-        engine = "shape"
+        # a net order and a jumper chain are the Shape engine's own options
+        engine = "shape" if net_order or jumper_chain is not None else "planar"
         if on_line:
-            on_line("one conductor, wire-bond jumpers only: Shape engine (lays the jumpers)")
+            on_line("one conductor, wire-bond jumpers only: "
+                    + ("Planar engine" if engine == "planar" else
+                       "Shape engine (net order / jumper chain asked for)"))
+    elif int(layers) < 2 and engine == "auto":
+        engine = "shape"                 # printed crossovers wanted: Planar lays none
     design, mapping = export_design(session, cell_name, layers=layers, max_jumpers=max_jumpers,
                                     jumper_cost=jumper_cost, crossover_cost=crossover_cost,
                                     grid=grid, orthogonal=orthogonal, ripup_passes=ripup_passes,
@@ -1568,6 +1574,11 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
         from . import pathfinder as _pf
         routed = pf_route(design, mapping, on_line=on_line, cancel=cancel)
         code, tail, paths = 0, [], {}
+    elif engine == "planar":
+        # one conductor: negotiated congestion with wire-bond jumpers in the cost
+        routed = planar_route(design, mapping, max_jumpers=max_jumpers, jumper_max=jumper_max,
+                              jumper_cost=asked_cost, time_budget=time_budget, on_line=on_line, cancel=cancel)
+        code, tail, paths = 0, [], {}
     elif engine == "shape":
         # native Python gridless shape router (planar + printed-jumper crossovers)
         from . import shape_router as _shape
@@ -1594,7 +1605,9 @@ def hybrid_route(session, cell_name: Optional[str] = None, layers: Optional[int]
               orthogonal=design["routing"]["orthogonal"])
     # the Java via/track clean-ups don't understand the local crossovers, so
     # the gridless/PathFinder engines get the jog removal only
-    if engine in ("shape", "pathfinder"):
+    if engine == "planar":
+        st["cleanup"] = {}               # its own polish has done it, jumpers included
+    elif engine in ("shape", "pathfinder"):
         st["cleanup"] = tidy(session, mapping["cell"], dejog, design["routing"]["orthogonal"],
                              design["rules"]["conductor"]["minSpaceUm"])
     else:
@@ -1673,7 +1686,7 @@ def sli_crossings(design) -> tuple:
 def choose_engine(session, design, mapping, layers: int) -> tuple:
     """The engine for this board (Autoroute's Auto): (engine, why).
 
-    * one conductor -- PathFinder (wire-bond jumpers are the crossings);
+    * one conductor -- Planar (negotiated, wire-bond jumpers the crossings);
     * pads or bond fingers on the 2nd conductor, or Full dielectric ticked
       -- a full dielectric sheet: Freerouting (gridless, push-and-shove),
       else PathFinder in its full-dielectric mode if Freerouting is not
@@ -1685,7 +1698,7 @@ def choose_engine(session, design, mapping, layers: int) -> tuple:
     from ..io import app_settings
     from ..io.specctra import find_freerouting
     if int(layers) < 2:
-        return "shape", "one conductor: wire-bond jumpers are the crossings"
+        return "planar", "one conductor: wire-bond jumpers are the crossings"
     fr = find_freerouting(app_settings.get_setting(app_settings.FREEROUTING_PATH_KEY))
     n2 = sum(1 for p in design.get("substratePads") or []
              if p.get("layer") == "COND2" and not str(p.get("net") or "").startswith("~"))
@@ -1708,6 +1721,23 @@ def choose_engine(session, design, mapping, layers: int) -> tuple:
                                f"({dens:.2f} each): dense, a full dielectric sheet")
     return "pathfinder", (f"{x} straight-line crossing(s) over {conns} connection(s) "
                           f"({dens:.2f} each): a few local crossovers")
+
+
+def planar_route(design, mapping, max_jumpers: int = 0, jumper_max=None, jumper_cost=None,
+                 time_budget=None, on_line=None, cancel=None) -> dict:
+    """The planar router (one conductor, negotiated, wire-bond jumpers: see
+    hlayout.scripting.planar_router) on an exported design. ``jumper_cost``:
+    mm of track a jumper is worth (None: the router's own, 8)."""
+    from . import planar_router
+    ox, oy = mapping["origin"]
+    nofly = [(r, (b[0] - ox, b[1] - oy, b[2] - ox, b[3] - oy)) for r, b in mapping.get("nofly") or []]
+    if len((design.get("routing") or {}).get("routingLayers") or []) > 1 and on_line:
+        on_line("planar router: 1st conductor only -- crossings are wire-bond jumpers")
+    return planar_router.route(design, nofly, max_jumpers=int(max_jumpers or 0),
+                               jumper_max=jumper_max, time_budget=time_budget,
+                               on_line=on_line, cancel=cancel,
+                               **({} if jumper_cost is None else
+                                  {"jumper_cost": 1000.0 * float(jumper_cost)}))
 
 
 def pf_route(design, mapping, on_line=None, cancel=None) -> dict:

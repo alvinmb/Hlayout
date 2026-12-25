@@ -10,3 +10,5 @@ Pillow>=10.0
 # numpy/scipy are only needed for the Resistor Trim Simulator (Tools >
 # Thick-Film Resistor Designer > Trim Simulator...) -- imported lazily
 # there, so the rest of the app runs fine without them installed.
+# numba (optional, pip install numba; the installers include it) compiles the planar router's search:
+# Place and Route then tries many times more moves in the same time.

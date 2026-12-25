@@ -40,7 +40,7 @@
    },
    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
    "isAccessibleForFree": true,
-   "softwareVersion": "1.0.32",
+   "softwareVersion": "1.0.33",
    "downloadUrl": "https://www.h-layout.co.uk/download/"
   },
   {
@@ -104,7 +104,7 @@
      "@type": "HowToStep",
      "position": 7,
      "name": "Route",
-     "text": "Tools → Autoroute routes on one or two conductors, with printed crossovers or wire-bond jumpers where tracks must cross, keeping clear of resistors and dies."
+     "text": "Tools → Autoroute routes on one or two conductors, with printed crossovers or wire-bond jumpers where tracks must cross, keeping clear of resistors and dies. On one conductor, Place and Route can move the parts and route them together."
     },
     {
      "@type": "HowToStep",
@@ -423,7 +423,7 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
       <h2>From a KiCad schematic to a fired hybrid</h2>
       <p class='lede'>The schematic stays in KiCad; HLayout does everything from the netlist to the files your thick-film line, die bonder and test station need.</p>
     </div>
-    <ol class="steps"><li><h3>Draw the schematic in KiCad</h3><p>Give every symbol the reference designator the layout will use (U1, C3, R12). For a bare die the pin number is the die pad number. Then File &rarr; Export &rarr; Netlist in Eeschema writes the <span class="mono">.net</span> file.</p></li><li><h3>Set up your process</h3><p>Name the print layers in print order (substrate, conductors, dielectric, resistor inks, glaze, die pads, wire bonds) and set the design rules. Save it as a technology file to reuse on every job.</p></li><li><h3>Read the netlist</h3><p>Tools &rarr; Read Netlist loads the parts and nets, matches each footprint to a part cell, and puts every printed resistor into the Resistor Designer.</p></li><li><h3>Design the printed resistors</h3><p>Size each resistor from its value, tolerance and power, pick the ink, and choose a shape. <a href="/thick-film-resistor-designer/">How the resistor designer works</a>.</p></li><li><h3>Auto Place</h3><p>Tools &rarr; Auto Place places the parts for the shortest connections, with power and ground nets counted and hot parts kept apart. Its report lists anything that overlaps with the move that fixes it, and Check Routability names any pad no track can reach.</p></li><li><h3>Bond the dies and the header</h3><p>For bare dies, Fan Out Die Bonds adds a bond finger and a wire for every die pad. Bond Header joins the package pins to I/O pads at the substrate edge; a changed pinout can be written back to the KiCad schematic.</p></li><li><h3>Route</h3><p>Tools &rarr; Autoroute routes on one or two conductors, with printed crossovers or wire-bond jumpers where tracks must cross, keeping clear of resistors and dies.</p></li><li><h3>Check</h3><p>Design rule check for widths, spacing, edge clearance and wire bonds, then netlist extraction compares the copper with the KiCad nets.</p></li><li><h3>Make the outputs</h3><p>Gerbers for every print layer, DXF, pick-and-place, the bond diagram, an assembly drawing with pin, resistor and bond tables, and a 3D model in FreeCAD.</p></li></ol>
+    <ol class="steps"><li><h3>Draw the schematic in KiCad</h3><p>Give every symbol the reference designator the layout will use (U1, C3, R12). For a bare die the pin number is the die pad number. Then File &rarr; Export &rarr; Netlist in Eeschema writes the <span class="mono">.net</span> file.</p></li><li><h3>Set up your process</h3><p>Name the print layers in print order (substrate, conductors, dielectric, resistor inks, glaze, die pads, wire bonds) and set the design rules. Save it as a technology file to reuse on every job.</p></li><li><h3>Read the netlist</h3><p>Tools &rarr; Read Netlist loads the parts and nets, matches each footprint to a part cell, and puts every printed resistor into the Resistor Designer.</p></li><li><h3>Design the printed resistors</h3><p>Size each resistor from its value, tolerance and power, pick the ink, and choose a shape. <a href="/thick-film-resistor-designer/">How the resistor designer works</a>.</p></li><li><h3>Auto Place</h3><p>Tools &rarr; Auto Place places the parts for the shortest connections, with power and ground nets counted and hot parts kept apart. Its report lists anything that overlaps with the move that fixes it, and Check Routability names any pad no track can reach.</p></li><li><h3>Bond the dies and the header</h3><p>For bare dies, Fan Out Die Bonds adds a bond finger and a wire for every die pad. Bond Header joins the package pins to I/O pads at the substrate edge; a changed pinout can be written back to the KiCad schematic.</p></li><li><h3>Route</h3><p>Tools &rarr; Autoroute routes on one or two conductors, with printed crossovers or wire-bond jumpers where tracks must cross, keeping clear of resistors and dies. On one conductor, Place and Route can move the parts and route them together.</p></li><li><h3>Check</h3><p>Design rule check for widths, spacing, edge clearance and wire bonds, then netlist extraction compares the copper with the KiCad nets.</p></li><li><h3>Make the outputs</h3><p>Gerbers for every print layer, DXF, pick-and-place, the bond diagram, an assembly drawing with pin, resistor and bond tables, and a 3D model in FreeCAD.</p></li></ol>
   </div>
 </section>
 

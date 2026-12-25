@@ -1,0 +1,9 @@
+# What the installer builds need (CI, packaging/windows/build.ps1,
+# packaging/linux/build.sh): the app's own requirements, and
+#   numba        compiles the Planar router's search. Optional from source
+#                (SciPy does the same work, 10-20 times slower), but someone
+#                with an installer can't add it, so it is always bundled.
+#   pyinstaller  makes the build.
+-r ../requirements.txt
+numba>=0.59
+pyinstaller

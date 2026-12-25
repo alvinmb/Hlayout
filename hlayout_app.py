@@ -115,4 +115,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()   # Place and Route's workers, in the packaged .exe
     main()

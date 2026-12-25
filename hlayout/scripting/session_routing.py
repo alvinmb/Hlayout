@@ -1155,7 +1155,7 @@ class RoutingMixin:
         mm of track); 2 = both conductors with dielectric crossovers.
         ``crossings="jumpers"`` (one conductor): wire-bond jumpers only --
         no printed 2nd-conductor crossovers or dielectric strips (routed
-        by the Shape engine, which lays the jumpers).
+        by the Planar engine; Shape with ``net_order`` or ``jumper_chain``).
         ``orthogonal`` 90-degree tracks only and ``exclude_nets`` default to
         the Autoroute rules (snap_90, exclude_nets); ``ripup_passes``
         rip-up-and-reroute passes; ``shorten`` / ``dejog`` (default: the

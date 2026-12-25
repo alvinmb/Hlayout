@@ -273,13 +273,13 @@ def _no_fr(monkeypatch, path=None):
     monkeypatch.setattr(SP, "find_freerouting", lambda saved=None: path)
 
 
-def test_auto_engine_one_conductor_is_shape(monkeypatch):
-    # one conductor: wire-bond jumpers are the crossings, and the Shape
-    # engine is the one that lays them
+def test_auto_engine_one_conductor_is_planar(monkeypatch):
+    # one conductor: wire-bond jumpers are the crossings, and the Planar
+    # engine negotiates them
     _no_fr(monkeypatch, "freerouting.exe")
     s = T._cross_board(dielectric=True)
     d, m = H.export_design(s, layers=1)
-    assert H.choose_engine(s, d, m, 1)[0] == "shape"
+    assert H.choose_engine(s, d, m, 1)[0] == "planar"
 
 
 def test_auto_engine_printed_resistors_keep_local_crossovers(monkeypatch):

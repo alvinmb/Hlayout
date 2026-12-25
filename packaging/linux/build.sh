@@ -31,7 +31,7 @@ if ! python3 -c "import tkinter" 2>/dev/null; then
 fi
 
 echo "==> Installing/upgrading build dependencies"
-python3 -m pip install --break-system-packages -r requirements.txt pyinstaller
+python3 -m pip install --break-system-packages -r packaging/requirements.txt
 
 echo "==> Removing old build/dist"
 rm -rf build dist

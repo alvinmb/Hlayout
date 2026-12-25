@@ -250,6 +250,15 @@ Attached libraries:
                                        AUTOPLACE WEIGHT <net> <w> sets a net weight.
                                        Also Tools > Auto Place... and
                                        Session.auto_place()
+    PLACEROUTE [<netlist>] [minutes=<n>] [workers=<n>] [seeds=<n>] [seed=<n>]
+             [fresh=0|1] [jumper=<um>] [jumpmax=<um>] [step=<um>]
+                                       place and route together on one conductor,
+                                       wire-bond jumpers the only crossings: parts
+                                       move with the routing live. No netlist: improve
+                                       the placement on the board; fresh=1: start from
+                                       Auto Place only. jumper= um of track a jumper is
+                                       worth (8000). LOCKed parts stay. Also Tools >
+                                       Place and Route... and Session.place_and_route()
     SLI [ON|OFF|RECALC]                straight-line interconnects: total and longest
                                        nets; ON/OFF shows them (View > Straight-Line
                                        Interconnects); RECALC works them out again from
@@ -367,10 +376,12 @@ Attached libraries:
                                        2nd conductor over them (LIST: only count them).
                                        Also Tools > Remove Leftovers and
                                        Session.remove_leftovers()
-    ROUTEAUDIT [<n>] [maxbond=<um>]    the routing audit (faults DRC can't see): a bond
+    ROUTEAUDIT [<n>] [maxbond=<um>] [overcopper=0|1]
+                                       the routing audit (faults DRC can't see): a bond
                                        over a part (body, terminations or another die),
-                                       a die bond over copper, a die bond longer than
-                                       maxbond (2000), a track that ends on nothing.
+                                       a die bond longer than maxbond (2000), a track
+                                       that ends on nothing. Tracks may run under die
+                                       bonds; overcopper=1 lists those as well.
                                        <n> zooms to finding n. Also
                                        Session.audit_routing()
     SHORTS [NEXT|PREV|<n>|LIST]        copper joining two or more named nets (a short
@@ -402,7 +413,7 @@ Attached libraries:
                                        Session.import_routed_hybrid()
     HYBRID ROUTE [layers=1|2] [jumpers=<max>] [cost=<mm>] [grid=<um>] [keep=1]
              [ortho=0|1] [passes=<n>] [shorten=0|1] [dejog=0|1]
-             [engine=auto|pathfinder|freerouting|shape|java]
+             [engine=auto|pathfinder|freerouting|shape|planar|java]
                                        route this cell with the hybrid router: layers=1
                                        one conductor, wire-bond jumpers the only
                                        crossings (jumpers=0: no limit; cost = a jumper
@@ -421,6 +432,9 @@ Attached libraries:
                                        connection may chain (3), jumpmax= longest
                                        jumper (um, <= the bond rules' max), order=
                                        nets routed first, time= rip-up time (s).
+                                       Auto routes one conductor with planar;
+                                       chain= or order= takes shape, whose options
+                                       they are.
                                        One undo step for the route.
                                        Also Tools > Hybrid Route... and
                                        Session.hybrid_route()
@@ -2818,6 +2832,39 @@ class CommandInterpreter:
                     f"(pads touching = shorts), {len(r['outside'])} off the substrate")
         return msg
 
+    def _cmd_placeroute(self, args):
+        """PLACEROUTE [<netlist>] [key=value ...] -- place and route together
+        on one conductor (hlayout.scripting.place_route)."""
+        usage = ("usage: PLACEROUTE [<netlist>] [minutes=<n>] [workers=<n>] [seeds=<n>] "
+                 "[seed=<n>] [fresh=0|1] [jumper=<um>] [jumpmax=<um>] [step=<um>]")
+        keys = {"minutes": ("minutes", float), "workers": ("workers", int), "seeds": ("seeds", int),
+                "seed": ("seed", int), "fresh": ("fresh", lambda v: v not in ("0", "no", "false")),
+                "jumper": ("jumper_cost", float), "jumpmax": ("jumper_max", float),
+                "step": ("step", float)}
+        netlist, kw = None, {}
+        for a in args:
+            k, eq, v = a.partition("=")
+            if eq and k.lower() in keys:
+                name, conv = keys[k.lower()]
+                try:
+                    kw[name] = conv(v)
+                except ValueError:
+                    raise CommandError(usage)
+            elif netlist is None and not eq:
+                netlist = a
+            else:
+                raise CommandError(usage)
+        r = self.session.place_and_route(netlist, **kw)
+        st, p = r["stats"], r["place"]
+        msg = (f"routed {st['routed']} of {st['connections']} connections, {r['jumpers']} "
+               f"jumper(s), {st['traceLengthUm'] / 1000:.0f} mm; {len(p['moved'])} part(s) moved "
+               f"({p['tried']} moves tried)")
+        if p["illegal"]:
+            msg += "; TOO CLOSE: " + ", ".join(" / ".join(map(str, v[:-1])) for v in p["illegal"])
+        if r["unrouted"]:
+            msg += "; open: " + ", ".join(f"{u['net']} {u['from']}-{u['to']}" for u in r["unrouted"])
+        return msg
+
     def _cmd_unusedbonds(self, args):
         """UNUSEDBONDS [LIST|REMOVE] -- wire bonds and fingers on die pads no
         net uses: list them (default), or take them off."""
@@ -3340,16 +3387,19 @@ class CommandInterpreter:
         return text if sub else listing + "\n" + text + "  (SHORTS NEXT for the next)"
 
     def _cmd_routeaudit(self, args):
-        """ROUTEAUDIT [<n>] [maxbond=<um>] -- the routing audit: bonds over
-        parts, die bonds over copper, long die bonds, dead-end tracks; with
+        """ROUTEAUDIT [<n>] [maxbond=<um>] [overcopper=0|1] -- the routing
+        audit: bonds over parts, long die bonds, dead-end tracks, and with
+        overcopper=1 die bonds over copper (which is allowed); with
         <n> and a canvas, zoom to finding n."""
-        usage = "usage: ROUTEAUDIT [<n>] [maxbond=<um>]"
+        usage = "usage: ROUTEAUDIT [<n>] [maxbond=<um>] [overcopper=0|1]"
         kw, pick = {}, None
         for a in args:
             k, eq, v = a.partition("=")
             try:
                 if eq and k.lower() == "maxbond":
                     kw["max_die_bond"] = float(v)
+                elif eq and k.lower() == "overcopper":
+                    kw["bond_over_copper"] = v.strip().lower() not in ("0", "no", "false")
                 elif not eq and a.isdigit():
                     pick = int(a)
                 else:
@@ -3571,7 +3621,7 @@ class CommandInterpreter:
         usage = ("usage: HYBRID IMPORT <file.routed.json> [cell=<name>] [fill=0|1] | "
                  "HYBRID BONDS [<file.csv>] | HYBRID ROUTE [layers=1|2] [jumpers=<max>] "
                  "[cost=<mm>] [grid=<um>] [keep=1] [ortho=0|1] [passes=<n>] [shorten=0|1] "
-                 "[dejog=0|1] [engine=auto|pathfinder|freerouting|shape|java] "
+                 "[dejog=0|1] [engine=auto|pathfinder|freerouting|shape|planar|java] "
                  "[crossings=jumpers|printed] [chain=<n>] [jumpmax=<um>] [order=<net,net,...>] "
                  "[time=<s>]")
         if not args:
@@ -3600,7 +3650,7 @@ class CommandInterpreter:
                     elif k == "cap":
                         self.session.set_freerouting_rules(track_cap=v.lower())
                     elif k == "engine" and v.lower() in ("auto", "pathfinder", "freerouting",
-                                                         "shape", "java"):
+                                                         "shape", "planar", "java"):
                         kw["engine"] = v.lower()
                     elif k == "crossings" and v.lower() in ("jumpers", "printed"):
                         kw["crossings"] = v.lower()

@@ -61,6 +61,7 @@ _ENGINES = (("Auto -- picks the engine for the board (recommended)", "auto"),
             ("PathFinder -- negotiated congestion; local crossovers, jumpers", "pathfinder"),
             ("Freerouting -- gridless push-and-shove; full dielectric sheet", "freerouting"),
             ("Shape -- gridless Python (planar + printed-jumper crossovers)", "shape"),
+            ("Planar -- one conductor, negotiated, wire-bond jumpers", "planar"),
             ("Hybrid grid router -- Java (HybridRouterCli)", "java"))
 
 
@@ -423,6 +424,11 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
                     routed = H.pf_route(design, mapping, on_line=self._lines.append,
                                         cancel=lambda: self._cancel)
                     self._result = ("ok", (0, routed, [], {}), mapping)
+                elif engine == "planar":
+                    routed = H.planar_route(design, mapping, max_jumpers=own["max_jumpers"],
+                                            on_line=self._lines.append,
+                                            cancel=lambda: self._cancel)
+                    self._result = ("ok", (0, routed, [], {}), mapping)
                 elif engine == "shape":
                     from ..scripting import shape_router as SR
                     self._lines.append("shape router: gridless planar + local-dielectric crossovers")
@@ -470,7 +476,9 @@ class AutorouteWindow(NetNamesImportMixin, tk.Toplevel):
         rules, layers, engine = self._opts
         st = H.apply_routed(self.session, routed, mapping,
                             remove_existing=not rules["keep_existing"])
-        if engine in ("shape", "pathfinder"):
+        if engine == "planar":
+            cl = {}
+        elif engine in ("shape", "pathfinder"):
             self._say("removing jogs ...")
             self.update_idletasks()
             cl = H.tidy(self.session, mapping["cell"], rules["remove_jogs"], rules["snap_90"],

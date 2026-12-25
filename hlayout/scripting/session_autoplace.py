@@ -57,6 +57,21 @@ class AutoPlaceMixin:
         r.pop("info", None)
         return r
 
+    def place_and_route(self, netlist=None, cell_name: Optional[str] = None, only=None,
+                        jumper_max: Optional[float] = None, on_line=None, cancel=None,
+                        **settings) -> dict:
+        """Place and route together on ONE conductor, wire-bond jumpers the
+        only crossings: parts are moved with the routing live, each move
+        judged by what re-routing it costs. ``netlist``: places what is not
+        on the board yet and adds Auto Place starts (None: improve the
+        placement there is); ``only``: refs allowed to move; locked parts
+        never do. ``settings``: minutes, workers (processes side by side),
+        seeds, seed, fresh, jumper_cost, step, coarse, fine -> as
+        hybrid_route(), plus "place". See hlayout.scripting.place_route."""
+        from .place_route import place_and_route
+        return place_and_route(self, netlist, cell_name=cell_name, only=only,
+                               jumper_max=jumper_max, on_line=on_line, cancel=cancel, **settings)
+
     def check_routability(self, cell_name: Optional[str] = None, text: bool = False,
                           mesh: bool = False):
         """Will the placement route? In seconds, without routing: the

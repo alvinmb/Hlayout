@@ -43,7 +43,7 @@
  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
  "isAccessibleForFree": true,
  "downloadUrl": "https://www.h-layout.co.uk/download/",
- "softwareVersion": "1.0.25",
+ "softwareVersion": "1.0.33",
  "datePublished": "2026-11-18",
  "publisher": {
   "@type": "Organization",
@@ -67,6 +67,8 @@
   "KiCad netlist import and Auto Place",
   "Hybrid autorouter built on Freerouting",
   "Single-layer router with printed crossovers or wire-bond jumpers",
+  "Planar router: one conductor, no dielectric, wire-bond jumpers",
+  "Place and Route: parts moved with the routing live",
   "Thick-film resistor designer and laser trim simulator",
   "Design rule check and netlist extraction",
   "Thermal analysis",
@@ -463,7 +465,7 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
         <h2>The tools a hybrid needs, in one editor</h2>
       </div>
       <div class="feat">
-        <div><span class="tag">ROUTE</span><h3>A router made for hybrids</h3><p>A hybrid router built on Freerouting, and a single-layer router that crosses nets with printed crossovers or wire-bond jumpers. Your DRC rules set the widths and clearance. <a href="#routing">How it routes</a></p></div>
+        <div><span class="tag">ROUTE</span><h3>A router made for hybrids</h3><p>A hybrid router built on Freerouting for two conductors, and single-layer routers that cross nets with printed crossovers or wire-bond jumpers. Your DRC rules set the widths and clearance. <a href="#routing">How it routes</a></p></div>
         <div><span class="tag">BOND</span><h3>Bare dies and wire bonds</h3><p>Fan Out Die Bonds draws a bond finger and wire for every die pad, in order so no bonds cross, and the bond diagram lists every wire in bonding order for the wire bonder. <a href="/chip-and-wire/">Chip-and-wire layout</a></p></div>
         <div><span class="tag">PLACE</span><h3>Auto Place</h3><p>Shortest weighted net length with power and ground counted, hot parts kept apart, and straight-line interconnects that follow every drag. <a href="/kicad-to-hybrid/">From KiCad to hybrid</a></p></div>
         <div><span class="tag">CHECK</span><h3>DRC and netlist extraction</h3><p>Widths, spacings, substrate-edge clearance and wire-bond length and angle, then copper connectivity compared against your nets.</p></div>
@@ -478,13 +480,16 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
     <div class="wrap">
       <div class="sec-head">
         <span class="eyebrow">Autorouting for hybrids</span>
-        <h2>Two routers, one Autoroute button</h2>
+        <h2>Three routers, one Autoroute button</h2>
         <p class="lede">A PCB router assumes plated vias between copper layers. A thick-film hybrid prints its layers: a second conductor needs dielectric under it, resistors must stay clear of it, and on a one-conductor board a crossing is a wire bond. HLayout routes the way the board is made, and Tools &rarr; Autoroute picks the router for each board and says why.</p>
       </div>
-      <div class="feat" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <div class="feat" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">
         <div><span class="tag">FREEROUTING + HYBRID</span><h3>A hybrid router built on Freerouting</h3><p>HLayout extends the open-source Freerouting autorouter for hybrids. Its chip-and-wire fork assigns bond fingers to unbonded die pads, escapes the tracks from the dies, crosses nets with printed crossovers or wire-bond jumpers and checks the result with a post-route DRC. Dense two-conductor boards go to Freerouting itself, under one dielectric sheet with a window at every via: the ALU16 chip-and-wire build routes 85 of 85 nets and ALU8 46 of 46.</p></div>
-        <div><span class="tag">SINGLE LAYER</span><h3>One conductor, printed or wire-bond crossovers</h3><p>The PathFinder engine lays every track on the 1st conductor and crosses one net over another only where it must: with a printed crossover, a 2nd-conductor bridge on its own small strip of dielectric kept off the resistor ink, or on a one-conductor board with a wire-bond jumper. It negotiates congestion net by net until nothing overlaps, rescues the nets left open, and puts back on the 1st conductor any crossover the finished routing no longer needs.</p></div>
+        <div><span class="tag">SINGLE LAYER</span><h3>PathFinder: printed crossovers</h3><p>The PathFinder engine lays every track on the 1st conductor and crosses one net over another only where it must: with a printed crossover, a 2nd-conductor bridge on its own small strip of dielectric kept off the resistor ink. It negotiates congestion net by net until nothing overlaps, rescues the nets left open, and puts back on the 1st conductor any crossover the finished routing no longer needs.</p></div>
+        <div><span class="tag">ONE CONDUCTOR</span><h3>Planar: wire-bond jumpers only</h3><p>For a hybrid with one printed conductor and no dielectric. Jumpers are priced in the same search as the tracks, so every connection weighs going round against jumping over. Each jumper stays within your bond length rules, keeps off parts and dies, and never crosses another bond. Whatever can't be routed is listed, never drawn as a short.</p></div>
+        <div><span class="tag">PLACE + ROUTE</span><h3>Place and Route together</h3><p>On one conductor the placement decides how many jumpers you need. Tools &rarr; Place and Route shifts, turns and swaps parts while the routing is live, and keeps a move by what it does to the real tracks, not to straight-line length. Start it from a rough placement and lock whatever must stay put.</p></div>
       </div>
+      <div class="ex-grid" style="margin-top:24px"><figure class="tile"><img src="/img/filter-one-conductor.jpg" alt="A five-die filter hybrid routed on one conductor: gold tracks, with red wire-bond jumpers wherever two nets cross" width="987" height="461" loading="lazy" decoding="async"><figcaption><b>One conductor, no dielectric.</b> A five-die filter: all 48 connections routed by the Planar engine, with 21 wire-bond jumpers (red).</figcaption></figure><figure class="tile"><img src="/img/op-amp-place-and-route.jpg" alt="A bare-die transistor op-amp hybrid after Place and Route, with printed resistors, bare dies, tracks and a few red wire-bond jumpers" width="926" height="658" loading="lazy" decoding="async"><figcaption><b>Placed and routed together.</b> A bare-die op-amp: all 65 connections on one conductor with 14 jumpers.</figcaption></figure></div>
       <p class="formats">Your DRC rules set the widths and clearance · tracks can run under chip parts where your process allows · one undo step · short-circuit check after every run</p>
     </div>
   </section>

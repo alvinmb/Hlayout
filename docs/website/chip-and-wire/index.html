@@ -40,7 +40,7 @@
    },
    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
    "isAccessibleForFree": true,
-   "softwareVersion": "1.0.32",
+   "softwareVersion": "1.0.33",
    "downloadUrl": "https://www.h-layout.co.uk/download/"
   },
   {
@@ -92,7 +92,7 @@
      "name": "Can I route a chip-and-wire hybrid on one conductor?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Yes. HLayout's single-layer router lays every track on the one printed conductor and crosses one net over another only where it must: with a wire-bond jumper, or, where there is a dielectric, a short printed crossover on its own strip of dielectric, kept clear of the resistors."
+      "text": "Yes. HLayout's Planar router lays every track on the one printed conductor and crosses one net over another only where it must, with a wire-bond jumper that keeps to your bond length rules and stays off parts and dies. No dielectric is needed. Where you do have a dielectric, a short printed crossover on its own strip can take the jumper's place."
      }
     }
    ]
@@ -371,7 +371,7 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
       <h2>Everything a chip-and-wire hybrid needs</h2>
       <p class='lede'>HLayout treats a bare die, its wire bonds and its bond fingers as the parts of one connection, from placement through routing to the files the bonder needs.</p>
     </div>
-    <div class="feat"><div><span class="tag">DIE</span><h3>Bare dies with numbered pads</h3><p>The Chip Wizard builds each die: outline, attach epoxy, pads numbered as in your schematic, and the die-attach pad. A transistor die can name its pads E, B and C.</p></div><div><span class="tag">BOND</span><h3>Wire bonds and fan-out</h3><p>Draw bonds one by one, or let Fan Out Die Bonds place a bond finger and a wire for every die pad, in pad order round the die so no wires cross, within your bond length and angle rules.</p></div><div><span class="tag">PLACE</span><h3>Auto Place with room for bonds</h3><p>Auto Place sizes each die with the bond fingers it will get, so dies are not packed too tight to bond. A routability check names any pad that tracks can no longer reach.</p></div><div><span class="tag">ROUTE</span><h3>Routing round dies</h3><p>Dies are keep-outs, bond fingers are the pins, and tracks may pass under wire bonds. The single-layer router crosses nets with printed dielectric crossovers or wire-bond jumpers; the hybrid router built on Freerouting takes the dense two-conductor boards. <a href="/#routing">How it routes</a></p></div><div><span class="tag">CHECK</span><h3>Bond-aware DRC</h3><p>Design rule check covers wire-bond length and departure angle as well as widths and spacing. Netlist extraction follows each bond from die pad to finger.</p></div><div><span class="tag">MAKE</span><h3>Bond diagram and drawings</h3><p>A bond diagram in bonding order for the wire bonder, Gerbers for every print layer, and an assembly drawing with bond, pin and resistor tables.</p></div></div>
+    <div class="feat"><div><span class="tag">DIE</span><h3>Bare dies with numbered pads</h3><p>The Chip Wizard builds each die: outline, attach epoxy, pads numbered as in your schematic, and the die-attach pad. A transistor die can name its pads E, B and C.</p></div><div><span class="tag">BOND</span><h3>Wire bonds and fan-out</h3><p>Draw bonds one by one, or let Fan Out Die Bonds place a bond finger and a wire for every die pad, in pad order round the die so no wires cross, within your bond length and angle rules.</p></div><div><span class="tag">PLACE</span><h3>Auto Place with room for bonds</h3><p>Auto Place sizes each die with the bond fingers it will get, so dies are not packed too tight to bond. A routability check names any pad that tracks can no longer reach.</p></div><div><span class="tag">ROUTE</span><h3>Routing round dies</h3><p>Dies are keep-outs, bond fingers are the pins, and tracks may pass under wire bonds. On one conductor nets cross with wire-bond jumpers, or with printed crossovers where you have a dielectric; the hybrid router built on Freerouting takes the dense two-conductor boards. <a href="/#routing">How it routes</a></p></div><div><span class="tag">CHECK</span><h3>Bond-aware DRC</h3><p>Design rule check covers wire-bond length and departure angle as well as widths and spacing. Netlist extraction follows each bond from die pad to finger.</p></div><div><span class="tag">MAKE</span><h3>Bond diagram and drawings</h3><p>A bond diagram in bonding order for the wire bonder, Gerbers for every print layer, and an assembly drawing with bond, pin and resistor tables.</p></div></div>
   </div>
 </section>
 
@@ -389,10 +389,21 @@ h1.eyebrow{font:500 .78rem/1 var(--f-mono);letter-spacing:.08em;text-transform:u
 <section class="band">
   <div class="wrap">
     <div class="sec-head">
+      <span class="eyebrow">One conductor</span>
+      <h2>No second conductor, no dielectric</h2>
+      <p class='lede'>The Planar router takes a hybrid with a single printed conductor and crosses nets with wire-bond jumpers alone. When the placement is what's in the way, Place and Route moves the parts with the routing live.</p>
+    </div>
+    <div class="ex-grid"><figure class="tile"><img src="/img/filter-one-conductor.jpg" alt="A five-die filter hybrid routed on one conductor: gold tracks, with red wire-bond jumpers wherever two nets cross" width="987" height="461" loading="lazy" decoding="async"><figcaption><b>One conductor, no dielectric.</b> A five-die filter: all 48 connections routed by the Planar engine, with 21 wire-bond jumpers (red).</figcaption></figure><figure class="tile"><img src="/img/op-amp-place-and-route.jpg" alt="A bare-die transistor op-amp hybrid after Place and Route, with printed resistors, bare dies, tracks and a few red wire-bond jumpers" width="926" height="658" loading="lazy" decoding="async"><figcaption><b>Placed and routed together.</b> A bare-die op-amp: all 65 connections on one conductor with 14 jumpers.</figcaption></figure></div>
+  </div>
+</section>
+
+<section class="">
+  <div class="wrap">
+    <div class="sec-head">
       <span class="eyebrow">Questions</span>
       <h2>Chip-and-wire layout, answered</h2>
     </div>
-    <div class="faq"><details><summary>What is chip-and-wire assembly?</summary><p>Bare semiconductor dies are glued to pads on the hybrid substrate and joined to it with fine gold or aluminium wire bonds, instead of being soldered in packages. It packs more circuit into less area and suits high-temperature and high-reliability modules.</p></details><details><summary>Can tracks run under a wire bond?</summary><p>Yes. A wire bond connects only at its two ends and flies over everything between, so HLayout lets conductor tracks run under it. Only the bond finger and the die's attach pad are copper the track must keep clear of.</p></details><details><summary>Does HLayout make the bond diagram for the bonder?</summary><p>Yes. The bond diagram lists every wire in bonding order, die by die, with both ends, positions, wire material and diameter, length, loop height and the angle each wire leaves its die pad. It exports as CSV and is drawn as a table on the assembly drawing.</p></details><details><summary>Can I route a chip-and-wire hybrid on one conductor?</summary><p>Yes. HLayout's single-layer router lays every track on the one printed conductor and crosses one net over another only where it must: with a wire-bond jumper, or, where there is a dielectric, a short printed crossover on its own strip of dielectric, kept clear of the resistors.</p></details></div>
+    <div class="faq"><details><summary>What is chip-and-wire assembly?</summary><p>Bare semiconductor dies are glued to pads on the hybrid substrate and joined to it with fine gold or aluminium wire bonds, instead of being soldered in packages. It packs more circuit into less area and suits high-temperature and high-reliability modules.</p></details><details><summary>Can tracks run under a wire bond?</summary><p>Yes. A wire bond connects only at its two ends and flies over everything between, so HLayout lets conductor tracks run under it. Only the bond finger and the die's attach pad are copper the track must keep clear of.</p></details><details><summary>Does HLayout make the bond diagram for the bonder?</summary><p>Yes. The bond diagram lists every wire in bonding order, die by die, with both ends, positions, wire material and diameter, length, loop height and the angle each wire leaves its die pad. It exports as CSV and is drawn as a table on the assembly drawing.</p></details><details><summary>Can I route a chip-and-wire hybrid on one conductor?</summary><p>Yes. HLayout's Planar router lays every track on the one printed conductor and crosses one net over another only where it must, with a wire-bond jumper that keeps to your bond length rules and stays off parts and dies. No dielectric is needed. Where you do have a dielectric, a short printed crossover on its own strip can take the jumper's place.</p></details></div>
   </div>
 </section>
 

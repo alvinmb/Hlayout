@@ -101,13 +101,13 @@ def test_a_real_single_layer_route_uses_a_jumper(tmp_path):
 
 def test_one_conductor_jumpers_only_lays_no_printed_crossover():
     """crossings="jumpers": a true one-conductor hybrid -- the crossing is a
-    wire-bond jumper (Shape engine), never a 2nd-conductor bridge on a
+    wire-bond jumper (Planar engine), never a 2nd-conductor bridge on a
     dielectric strip (PathFinder's only way across)."""
     s = _board()
     lines = []
     st = s.hybrid_route(layers=1, crossings="jumpers", jumper_max=5000, time_budget=60,
                         on_line=lines.append)
-    assert st["engine"] == "shape"
+    assert st["engine"] == "planar"
     assert st["crossovers"] == 0 and st["jumpers"] >= 1
     assert st["stats"]["routed"] == st["stats"]["connections"]
     assert not any(sh.layer == 5 for sh in s.cell.shapes)          # nothing on the 2nd conductor
